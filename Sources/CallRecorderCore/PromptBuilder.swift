@@ -284,7 +284,8 @@ public enum TranscriptRenderer {
     public static func markdown(
         transcript: SpeechTranscript,
         participants: [Participant],
-        timestamps: Bool = false
+        timestamps: Bool = false,
+        foldsSpeakerTurns: Bool = true
     ) -> String {
         let hasDiarization = transcript.segments.contains { $0.speakerIndex != nil }
         let body = transcript.segments.compactMap { segment -> String? in
@@ -311,9 +312,13 @@ public enum TranscriptRenderer {
             return "\(speakerTag)\(stamp)\(cleaned)"
         }.joined(separator: "\n\n")
 
+        let renderedBody = foldsSpeakerTurns
+            ? TranscriptRenderer.foldingSpeakerTurns(body).text
+            : body
+
         return """
             \(PromptBuilder.transcriptHeader(participants: participants))
-            \(TranscriptRenderer.foldingSpeakerTurns(body).text)
+            \(renderedBody)
             """
     }
 

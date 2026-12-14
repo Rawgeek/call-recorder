@@ -49,6 +49,17 @@ final class AudioSampleWriter: @unchecked Sendable {
     /// How long one wait step sleeps for.
     private static let readinessStepMilliseconds: UInt32 = 2
 
+    /// Whether this track has stopped writing, and the sentence the encoder gave for it.
+    ///
+    /// A track that failed after it started is the one loss a meter cannot see: the capture keeps
+    /// delivering buffers, so a level taken on arrival goes on moving while nothing reaches the
+    /// file. The popover reads this to say so instead of drawing a working bar over a dead track.
+    var failure: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return appendError?.localizedDescription
+    }
+
     init(destination: URL) {
         self.destination = destination
         let partialName = ".\(destination.deletingPathExtension().lastPathComponent)"

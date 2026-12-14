@@ -639,3 +639,39 @@ struct ArtifactRecovery: Sendable {
         }
     }
 }
+
+/// Gives up a recording: its files move to Recently Deleted, and a live call row goes with them.
+///
+/// The recovery folder and the database row are two records of the same call. Moving only the files
+/// leaves a row that still says `recording`, so the popover can return to Ready while its recent
+/// list shows a live-looking call that will never finish.
+///
+/// A saved call keeps its row: its audio path is what Restore uses to put the call back into
+/// processing. Only a row still in `recording` belongs to an unfinished capture and is removed.
+///
+/// The files move first. If deleting a live row then fails, the audio is still recoverable and the
+/// caller receives the error; deleting the row first would make a failed file move invisible.
+struct RecordingDisposal: Sendable {
+    let recovery: ArtifactRecovery
+    let store: CallStore
+
+    @discardableResult
+    func discard(
+        _ callID: CallID,
+        sourceDirectory: URL,
+        kind: RecoverableArtifact.Kind = .discardedRecording,
+        at date: Date = Date()
+    ) async throws -> RecoverableArtifact {
+        let call = try await store.call(id: callID)
+        let item = try recovery.discardCall(
+            callID,
+            sourceDirectory: sourceDirectory,
+            kind: kind,
+            at: date
+        )
+        if call?.status == .recording {
+            try await store.deleteCall(callID)
+        }
+        return item
+    }
+}

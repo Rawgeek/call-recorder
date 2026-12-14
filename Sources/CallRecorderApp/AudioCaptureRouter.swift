@@ -76,11 +76,24 @@ final class AudioCaptureRouter: NSObject, SCStreamOutput, @unchecked Sendable {
     /// person in front of it. One meter cannot answer both: the other side of a call is loud enough
     /// to hold a shared meter up while the room is silent.
     private let microphoneLevels: AudioLevelMeter
-    init(paths: CaptureSourcePaths, levels: AudioLevelMeter, microphoneLevels: AudioLevelMeter) {
+    /// The system track on its own, for the popover's audio monitor.
+    ///
+    /// The shared meter is the rail's answer to "has the call gone quiet", and a microphone in the
+    /// room holds it up while the system tap delivers nothing. This one is fed by the system output
+    /// alone, so the monitor can say which track is missing.
+    private let systemLevels: AudioLevelMeter
+
+    init(
+        paths: CaptureSourcePaths,
+        levels: AudioLevelMeter,
+        microphoneLevels: AudioLevelMeter,
+        systemLevels: AudioLevelMeter = AudioLevelMeter()
+    ) {
         systemWriter = AudioSampleWriter(destination: paths.system)
         microphoneWriter = AudioSampleWriter(destination: paths.microphone)
         self.levels = levels
         self.microphoneLevels = microphoneLevels
+        self.systemLevels = systemLevels
     }
 
     func stream(
@@ -90,6 +103,15 @@ final class AudioCaptureRouter: NSObject, SCStreamOutput, @unchecked Sendable {
     ) {
         receive(sampleBuffer, of: outputType)
     }
+
+    /// Whether the system track has stopped writing, and what the encoder said about it.
+    ///
+    /// Read by the popover's monitor. A track that failed keeps receiving buffers, so the level of
+    /// a working bar is not evidence the file is growing; this is.
+    var systemTrackFailure: String? { systemWriter.failure }
+
+    /// The same answer for the microphone track.
+    var microphoneTrackFailure: String? { microphoneWriter.failure }
 
     func receive(_ sampleBuffer: CMSampleBuffer, of outputType: SCStreamOutputType) {
         cancelLock.lock()
@@ -101,15 +123,21 @@ final class AudioCaptureRouter: NSObject, SCStreamOutput, @unchecked Sendable {
         do {
             switch outputType {
             case .audio:
+                // The meters are fed after the write, and only when it succeeded, so a moving bar
+                // means the sample reached the file rather than merely that it arrived. A level
+                // taken on arrival moved over a dead track on 2026-10-09, when the encoder refused
+                // the AirPods format and the whole microphone side was cancelled.
+                guard try systemWriter.append(sampleBuffer) else { return }
                 levels.observe(sampleBuffer)
-                try systemWriter.append(sampleBuffer)
+                systemLevels.observe(sampleBuffer)
             case .microphone:
-                levels.observe(sampleBuffer)
-                microphoneLevels.observe(sampleBuffer)
                 let appended = try microphoneWriter.append(sampleBuffer)
                 // Readiness means more than receiving a callback: the AirPods format must also be
                 // accepted by the writer before the app tells the user recording has begun.
                 if appended { microphoneSampleGate.signal() }
+                guard appended else { return }
+                levels.observe(sampleBuffer)
+                microphoneLevels.observe(sampleBuffer)
             case .screen:
                 return
             @unknown default:

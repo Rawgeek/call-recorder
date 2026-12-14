@@ -25,8 +25,10 @@ struct OneSidedCallTests {
 
     @Test("a system track that held sound is still separated")
     func separatesARealOtherSide() async throws {
-        // Given: the same call with a system track big enough to have carried speech.
-        let fixture = try await OneSidedCall(systemBytes: 200_000)
+        // Given: the same call with a system track big enough to have carried speech. A working
+        // system track writes about as much as the microphone or more, so this fixture is 40% of
+        // the microphone's two megabytes: the old 10% is now the shape a dead tap has.
+        let fixture = try await OneSidedCall(systemBytes: 800_000)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
 
         // When / Then: the separation is asked for, so the missing diarizer is what stops it.
@@ -61,7 +63,7 @@ struct OneSidedCallTests {
         // got from the count-aware separation on seventeen seconds of near silence. Failing that
         // call for the answer left a transcribed call unfinishable, which is the fault the
         // missing-track rule already took out of one path.
-        let fixture = try await OneSidedCall(systemBytes: 200_000, usesStubAudioTools: true)
+        let fixture = try await OneSidedCall(systemBytes: 800_000, usesStubAudioTools: true)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let script = fixture.root.appending(path: "empty-diarizer.py")
         try """

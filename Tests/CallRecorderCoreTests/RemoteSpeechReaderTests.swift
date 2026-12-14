@@ -293,7 +293,8 @@ struct RemoteSpeechRequestTests {
     }
 }
 
-@Suite("Remote reader")
+// Each test installs a different response and delay on the same URLProtocol class.
+@Suite("Remote reader", .serialized)
 struct RemoteSpeechReaderTests {
     @Test("a 200 verbose answer becomes a placed transcript")
     func readsTheAnswer() async throws {

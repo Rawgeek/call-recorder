@@ -309,10 +309,16 @@ struct SpeakerTimelineView: View {
             Text("Screens")
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
+                // The row also holds a count and a spacer, and a compressible label loses that
+                // contest: the chip read "Scree…" while the room for the whole word was there.
+                .fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 0)
-            Text("\(screenshots.count)")
+            // Written without the locale's thousands separator: "3.190" beside a 112 point label
+            // took the room the word "Screens" needed and left the chip reading "Scre…".
+            Text(verbatim: String(screenshots.count))
                 .font(.system(size: 9).monospacedDigit())
                 .foregroundStyle(CR.Ink.readable)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, CR.Space.snug)
         .frame(width: labelWidth, height: screenshotLaneHeight)
@@ -634,10 +640,16 @@ private struct TimelineLanes: View {
             let label = Text(timelineClock(milliseconds))
                 .font(.system(size: 9))
                 .foregroundStyle(Color.secondary)
+            let resolved = context.resolve(label)
+            let labelWidth = resolved.measure(in: CGSize(width: .infinity, height: rulerHeight)).width
+            let x = CGFloat(milliseconds) * scale
+            // The last tick sits on the right edge, where a label drawn to its right was clipped to
+            // one character. It turns around there and is drawn to the left of its own mark.
+            let fits = x + 4 + labelWidth <= size.width
             context.draw(
-                label,
-                at: CGPoint(x: CGFloat(milliseconds) * scale + 4, y: rulerHeight / 2),
-                anchor: .leading
+                resolved,
+                at: CGPoint(x: fits ? x + 4 : x - 4, y: rulerHeight / 2),
+                anchor: fits ? .leading : .trailing
             )
             milliseconds += tickStepMs
         }

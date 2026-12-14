@@ -4,6 +4,32 @@ All notable changes to Call Recorder are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions use semantic
 versioning.
 
+## [0.1.46] - 2026-12-14
+
+### Added
+
+- The menu bar shows separate microphone and system audio levels during a recording.
+  Check listens for twenty seconds before a call and warns when a track delivers only silence.
+- Copy Transcript can include the start time of each turn, even for existing calls.
+  Turn this on in Settings > Models > Reading.
+
+### Changed
+
+- The menu bar screenshot switch applies only to the current call. Settings controls whether
+  screenshots start automatically on subsequent calls. The default is off.
+
+### Fixed
+
+- The level meter reads microphones that deliver packed 24-bit PCM audio.
+- Discarded and short automatic recordings no longer appear as active in Recent.
+  Stopped calls retain the information needed to restore their saved audio.
+- Review Speakers keeps fully named calls visible after refresh, counts their speech, and
+  fits the final time label and screenshot count. Failed reads show an error and a retry action.
+- Older transcripts with participant identifiers stored as plain UUID strings load correctly.
+- A silent system track is less likely to count as a captured side. When one track produces
+  a repetitive transcript, the other track can still supply the transcript and reader metadata.
+- Speaker model checks detect incomplete downloads and fetch only the required files.
+
 ## [0.1.45] - 2026-11-13
 
 ### Added

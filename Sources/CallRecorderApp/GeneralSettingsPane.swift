@@ -246,21 +246,24 @@ struct GeneralSettingsView: View {
             CRSettingsCard(
                 title: "Screenshots",
                 footnote: model.settings.screenshotsEnabled
-                    ? "Saved beside the call. The switch beside Quit in the menu bar changes this "
+                    ? "Each call starts with screenshots on. The switch beside Quit turns them off "
+                        + "or on for the call that is running."
+                    : "Off at the start of every call. The switch beside Quit turns screenshots on "
                         + "for the call that is running."
-                    : "Off. The menu bar switch turns this on for the next or current call."
             ) {
                 CRSettingsRow(
-                    title: "Capture screenshots during calls",
+                    title: "Start screenshots with every recording",
                     detail: !model.screenRecordingGranted
                         ? "Needs Screen Recording permission. The card in the menu bar opens the pane."
                         : model.settings.screenshotsEnabled
-                            ? "A picture of the screen is saved in the call's Screenshots folder."
-                            : "No pictures of the screen are taken.",
+                            ? "Recording begins taking pictures right away."
+                            : "Recording begins with no pictures. Turn them on during the call from "
+                                + "the menu bar.",
                     info: "A screenshot covers the whole display except Call Recorder's own windows. "
                         + "It is written immediately, so a crash costs at most the frame being "
-                        + "taken rather than the recording. The default is off because the "
-                        + "picture can include anything else that is open."
+                        + "taken rather than the recording. Off by default because the picture can "
+                        + "include anything else that is open. The menu bar switch starts them for "
+                        + "the call already running."
                 ) {
                     Toggle("", isOn: $model.settings.screenshotsEnabled)
                         .labelsHidden()
@@ -772,54 +775,5 @@ private struct MicrophoneLevelRow: View {
     private static func reading(_ decibels: Double) -> String {
         let value = Int(decibels.rounded())
         return value <= Int(AudioLevels.meterFloorDecibels.rounded()) ? "—" : "\(value) dB"
-    }
-}
-
-/// One level, drawn as a bar with the point speech begins at marked on it.
-///
-/// The mark is what makes the bar worth drawing: any height proves the microphone is connected, and
-/// only the threshold says whether what reaches the recorder is a voice or the room around it. Nil
-/// draws the empty track of nothing listening.
-private struct CRLevelBar: View {
-    var decibels: Double?
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(0.08))
-                if let decibels, decibels > AudioLevels.meterFloorDecibels {
-                    Capsule(style: .continuous)
-                        .fill(
-                            decibels >= AudioLevels.speechThresholdDecibels
-                                ? CR.Tone.ready.ink
-                                : CR.Tone.muted.ink
-                        )
-                        .frame(
-                            width: proxy.size.width
-                                * AudioLevels.meterFraction(decibels: decibels)
-                        )
-                }
-                Rectangle()
-                    .fill(CR.Ink.mark)
-                    .frame(width: 1)
-                    .offset(
-                        x: proxy.size.width
-                            * AudioLevels.meterFraction(
-                                decibels: AudioLevels.speechThresholdDecibels
-                            )
-                    )
-                    .opacity(0.45)
-            }
-        }
-        .frame(width: 96, height: 8)
-        .accessibilityElement()
-        .accessibilityLabel("Microphone level")
-        .accessibilityValue(Self.value(decibels))
-    }
-
-    private static func value(_ decibels: Double?) -> String {
-        guard let decibels else { return "Not listening" }
-        return decibels >= AudioLevels.speechThresholdDecibels ? "Hearing speech" : "Quiet"
     }
 }

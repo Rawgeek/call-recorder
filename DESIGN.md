@@ -77,6 +77,12 @@
 
 - Header: state icon, state label, elapsed time when applicable.
 - Controls: one prominent state action; Stop remains available while recording/paused.
+- Audio monitor: one row for the microphone and one for the system audio, each a level bar with the
+  speech threshold marked and the reading beside it, between the state band and Recent. Idle draws
+  empty bars and a Check that listens for twenty seconds; a recording draws its own tracks. A
+  system track that has delivered only zeroes for eight seconds is named as a fault with the action
+  that fixes it (wired headphones or the monitor as output), because a quiet room always has a
+  floor of noise and zeroes are not a quiet room.
 - Secondary rows: pending transcription count, Open Recordings Folder, Settings, Quit.
 - Recent section: five newest calls, participant title, compact date/status metadata. A completed transcript row copies the transcript and confirms the action inline.
 - Match the ChatGPT reference rhythm with quiet section labels, edge-aligned rows, and dividers; keep native Call Recorder actions and state colors.
@@ -114,7 +120,9 @@
 - Standard Command-Comma opens Settings.
 - Return activates safe primary actions; Escape closes non-destructive prompts without losing finalized audio.
 - Full Keyboard Access reaches every control in visual order.
-- Activating a recent call with an available transcript copies its complete Markdown transcript; unavailable transcripts remain visibly disabled.
+- Activating a recent call with an available transcript copies its complete Markdown transcript,
+  with the start of every turn when Settings > Models > Reading asks for exported times; unavailable
+  transcripts remain visibly disabled.
 - Speaker review plays a single active sample at a time, seeking to the excerpt start and stopping at the excerpt end; switching rows or stopping cancels the pending stop.
 - Rows sort newest call first, then speaker index ascending; review evidence stays available after source audio expires because it is read from preserved transcript metadata.
 - Destructive deletes require confirmation; recording Stop does not.

@@ -1,3 +1,4 @@
+import CallRecorderCore
 import SwiftUI
 
 /// The visual language for Call Recorder.
@@ -919,6 +920,59 @@ struct CRCallout<Actions: View>: View {
 
     private var cardShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: CR.Radius.medium, style: .continuous)
+    }
+}
+
+/// One audio level, drawn as a bar with the point speech begins at marked on it.
+///
+/// The mark is what makes the bar worth drawing: any height proves a track is connected, and only
+/// the threshold says whether what reaches it is a voice or the room around it. Nil draws the
+/// empty track of nothing listening. The Settings row and the popover's monitor draw the same bar,
+/// so a level means the same height on both surfaces.
+struct CRLevelBar: View {
+    var decibels: Double?
+    var width: CGFloat = 96
+    /// What the bar is measuring, read by a screen reader in place of the height.
+    var track: String = "Microphone"
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
+                if let decibels, decibels > AudioLevels.meterFloorDecibels {
+                    Capsule(style: .continuous)
+                        .fill(
+                            decibels >= AudioLevels.speechThresholdDecibels
+                                ? CR.Tone.ready.ink
+                                : CR.Tone.muted.ink
+                        )
+                        .frame(
+                            width: proxy.size.width
+                                * AudioLevels.meterFraction(decibels: decibels)
+                        )
+                }
+                Rectangle()
+                    .fill(CR.Ink.mark)
+                    .frame(width: 1)
+                    .offset(
+                        x: proxy.size.width
+                            * AudioLevels.meterFraction(
+                                decibels: AudioLevels.speechThresholdDecibels
+                            )
+                    )
+                    .opacity(0.45)
+            }
+        }
+        .frame(width: width, height: 8)
+        .accessibilityElement()
+        .accessibilityLabel("\(track) level")
+        .accessibilityValue(Self.value(decibels))
+    }
+
+    private static func value(_ decibels: Double?) -> String {
+        guard let decibels else { return "Not listening" }
+        return decibels >= AudioLevels.speechThresholdDecibels ? "Hearing speech" : "Quiet"
     }
 }
 

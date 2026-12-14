@@ -10,7 +10,7 @@ import Testing
 /// all once a device was named on its input unit (2026-10-08: fifteen buffers in two seconds with
 /// no device named, none at all with the chosen one). The row showed a dead bar while recordings
 /// worked. It now runs the capture a recording runs, and this is that path, measured.
-@Suite("Microphone monitoring")
+@Suite("Microphone monitoring", .serialized)
 @MainActor
 struct MicrophoneMonitoringTests {
     @Test(
