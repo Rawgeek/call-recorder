@@ -68,6 +68,9 @@ final class MicrophoneCheck {
     private(set) var isRunning = false
     private(set) var refusal: Refusal?
     private var endsAt: Date?
+    /// When this check started listening, so the popover's monitor can tell a quiet room from a
+    /// track that has never received a sample.
+    private var startedAt: Date?
 
     @ObservationIgnored private let session: AudioCaptureSession
     /// The grant and the capture, handed in so a start that is held open can be stopped in a test.
@@ -93,6 +96,27 @@ final class MicrophoneCheck {
     func currentDecibels() -> Double? {
         guard isRunning else { return nil }
         return session.microphoneLevels.currentDecibels()
+    }
+
+    /// What the system track is delivering during a check, or nil when nothing is listening.
+    ///
+    /// The check opens the same stream a recording does, so it can answer the question the
+    /// popover's monitor exists for: whether the other side of the call will be captured.
+    func currentSystemDecibels() -> Double? {
+        guard isRunning else { return nil }
+        return session.systemLevels.currentDecibels()
+    }
+
+    /// Whether the microphone has produced a single non-zero sample in this check.
+    var microphoneHasSignal: Bool { isRunning && session.microphoneLevels.hasHeardSound }
+
+    /// Whether the system track has produced a single non-zero sample in this check.
+    var systemHasSignal: Bool { isRunning && session.systemLevels.hasHeardSound }
+
+    /// How long this check has been listening, in seconds.
+    var secondsListening: Double? {
+        guard isRunning, let startedAt else { return nil }
+        return Date().timeIntervalSince(startedAt)
     }
 
     /// The whole seconds left of a running check, for the row's countdown.
@@ -150,6 +174,7 @@ final class MicrophoneCheck {
             return
         }
         isRunning = true
+        startedAt = Date()
         endsAt = Date().addingTimeInterval(Self.duration)
         stopTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.duration))
@@ -177,6 +202,7 @@ final class MicrophoneCheck {
             _ = await start?.value
             guard let self else { return }
             self.isRunning = false
+            self.startedAt = nil
             self.endsAt = nil
             self.refusal = nil
             await self.system.finishMonitoring()

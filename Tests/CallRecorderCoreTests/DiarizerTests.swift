@@ -137,35 +137,46 @@ struct DiarizerTests {
     }
 
     @Test(
-        "a cache that holds nothing is named by the real script, not raised from the library",
-        .enabled(if: TestEnvironment.canRunSpeakerScript)
+        "speaker setup names missing models in empty and incomplete caches",
+        .enabled(if: TestEnvironment.canRunSpeakerScript),
+        arguments: [false, true]
     )
-    func theScriptNamesACacheThatHoldsNothing() throws {
+    func theScriptNamesMissingModels(partialCache: Bool) throws {
         guard let python = TestEnvironment.speakerRuntimePython,
               let script = TestEnvironment.diarizationScript
         else { return }
-        let empty = FileManager.default.temporaryDirectory
-            .appending(path: "empty-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: empty) }
+        let cache = FileManager.default.temporaryDirectory
+            .appending(path: "speaker-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cache) }
 
-        // The shipping script, run the way a call runs it, with a cache that holds no model at all.
-        // This is the state the 2026-09-30 call was left in, and the answer has to name both models
-        // and the folder they were looked for in.
+        if partialCache {
+            let nemotron = cache.appending(path: "models--nvidia--Nemotron-3-Diarization/snapshots")
+                .appending(path: "a435e9867d79e789e90053f9b6d6834053af564a")
+            let pyannote = cache.appending(path: "models--pyannote--speaker-diarization-community-1/snapshots")
+                .appending(path: "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee")
+            try FileManager.default.createDirectory(at: nemotron, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: pyannote, withIntermediateDirectories: true)
+            for name in ["config.json", "processor_config.json", "model.safetensors"] {
+                try Data().write(to: nemotron.appending(path: name))
+            }
+            try Data().write(to: pyannote.appending(path: "README.md"))
+        }
+
         do {
             try Diarizer(
                 python: python,
                 script: script,
-                environment: ["HF_HUB_CACHE": empty.path]
+                environment: ["HF_HUB_CACHE": cache.path]
             ).check()
-            Issue.record("a cache that holds nothing cannot answer that the runtime is ready")
+            Issue.record("an incomplete cache cannot answer that the runtime is ready")
         } catch let error as DiarizerError {
             guard case .modelsNotCached(let detail) = error else {
                 Issue.record("expected the cache answer, got \(error)")
                 return
             }
-            #expect(detail.contains(empty.path))
-            #expect(detail.contains("nvidia/Nemotron-3-Diarization@"))
+            #expect(detail.contains(cache.path))
+            #expect(detail.contains("nvidia/Nemotron-3-Diarization@") == !partialCache)
             #expect(detail.contains("pyannote/speaker-diarization-community-1@"))
         }
     }

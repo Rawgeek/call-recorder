@@ -238,6 +238,24 @@ enum SnapshotRunner {
         // while that ran caught the chip reading "Checking setup…", so two renders of the same
         // window could disagree. Run the check first and draw the settled state.
         settleSpeakerRuntime(model)
+        // A call the renderer should open, by position in the chooser or "latest" for the newest
+        // finished call. A fully named call comes after every call with a voice waiting, so it is
+        // not the first entry, and a review of the window's everyday state needs to name it.
+        let requestedCall = ProcessInfo.processInfo.environment["CALL_RECORDER_REVIEW_CALL"]
+        let reviewCallID: CallID?
+        if requestedCall == "latest" {
+            reviewCallID = model.recentCalls.first(where: \.hasTranscript)?.id
+        } else if let index = requestedCall.flatMap(Int.init),
+            model.speakerReviewCallIDs.indices.contains(index)
+        {
+            reviewCallID = model.speakerReviewCallIDs[index]
+        } else {
+            reviewCallID = nil
+        }
+        if let callID = reviewCallID {
+            settle { await model.loadSpeakerReviewCall(callID) }
+            model.speakerReviewFocusCallID = callID
+        }
         // The size the window opens at, or another one when the caller asks: this window's page is
         // taller than the window on any call with more than a few voices, so the cards under the
         // picture sit below the fold and a check at the opening size can only see the picture.

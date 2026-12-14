@@ -798,6 +798,65 @@ struct ArtifactRecoveryTests {
         #expect(FileManager.default.fileExists(atPath: item.payloadDirectory.path))
     }
 
+    @Test("discarding a recording also removes its live call row")
+    func discardingRecordingRemovesLiveCallRow() async throws {
+        // Given: what an automatic recording too short to keep has before it is discarded. Its
+        // file move used to run on its own, leaving this row in the recent list as Recording.
+        let fixture = try await RecoveryFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try await fixture.store.updateCall(
+            id: fixture.callID,
+            endedAt: fixture.finishedAt,
+            audioPath: fixture.audio.path,
+            status: .recording
+        )
+
+        // When
+        let item = try await RecordingDisposal(
+            recovery: fixture.recovery(),
+            store: fixture.store
+        ).discard(
+            fixture.callID,
+            sourceDirectory: fixture.workingDirectory,
+            at: fixture.finishedAt
+        )
+
+        // Then: nothing describes the call as live, while its audio remains recoverable.
+        #expect(try await fixture.store.call(id: fixture.callID) == nil)
+        #expect(item.kind == .discardedRecording)
+        #expect(FileManager.default.fileExists(atPath: item.payloadDirectory.path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.workingDirectory.path))
+    }
+
+    @Test("discarding a stopped call keeps the row Restore needs")
+    func discardingStoppedCallKeepsItsRow() async throws {
+        // Given: a call whose audio was saved before the person discarded it. Its row carries the
+        // audio path the Recovery window uses to queue the call again after Restore.
+        let fixture = try await RecoveryFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try await fixture.store.updateCall(
+            id: fixture.callID,
+            endedAt: fixture.finishedAt,
+            audioPath: fixture.audio.path,
+            status: .metadata
+        )
+
+        // When
+        _ = try await RecordingDisposal(
+            recovery: fixture.recovery(),
+            store: fixture.store
+        ).discard(
+            fixture.callID,
+            sourceDirectory: fixture.workingDirectory,
+            at: fixture.finishedAt
+        )
+
+        // Then
+        let call = try #require(try await fixture.store.call(id: fixture.callID))
+        #expect(call.status == .metadata)
+        #expect(call.audioPath == fixture.audio.path)
+    }
+
     @Test("cleanup waits for every speaker review, then becomes recoverable")
     func cleanupWaitsForSpeakerReview() async throws {
         let fixture = try await RecoveryFixture()

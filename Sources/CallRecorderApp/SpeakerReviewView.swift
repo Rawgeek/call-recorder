@@ -336,7 +336,9 @@ struct SpeakerReviewView: View {
         let timeline = model.speakerTimelines[callID]
             ?? SpeakerTimeline(lanes: [], durationMs: 0)
         let screenshots = model.speakerCallScreenshots[callID] ?? []
-        if !timeline.isEmpty || !screenshots.isEmpty {
+        if let failure = model.speakerReviewLoadFailures[callID] {
+            speakerLoadFailure(failure, callID: callID)
+        } else if !timeline.isEmpty || !screenshots.isEmpty {
             SpeakerTimelineView(
                 timeline: timeline,
                 audioURL: model.speakerCallAudioURLs[callID],
@@ -588,6 +590,8 @@ struct SpeakerReviewView: View {
                     .foregroundStyle(CR.Ink.readable)
                 }
             }
+        } else if let failure = model.speakerReviewLoadFailures[review.callID] {
+            speakerLoadFailure(failure, callID: review.callID)
         } else {
             // Evidence loads after the review list. Saying so keeps the card from looking broken
             // and, more importantly, keeps the Confirm button usable in the meantime.
@@ -835,6 +839,28 @@ struct SpeakerReviewView: View {
         }
     }
 
+    /// A failed read, said as a failure with the one action that can clear it.
+    ///
+    /// Without this the window drew the same spinner while the read was in progress and after it
+    /// had failed. A transcript that could not be decoded therefore looked like a slow timeline
+    /// forever.
+    @ViewBuilder
+    private func speakerLoadFailure(_ message: String, callID: CallID) -> some View {
+        VStack(alignment: .leading, spacing: CR.Space.snug) {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(CR.Font.caption)
+                .foregroundStyle(CR.Tone.failed.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Try Again") {
+                Task { await model.loadSpeakerReviewCall(callID) }
+            }
+            .buttonStyle(.plain)
+            .font(CR.Font.caption)
+            .foregroundStyle(CR.Ink.action)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var missingAudioSection: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: CR.Space.item) {
@@ -966,6 +992,10 @@ struct SpeakerReviewView: View {
 
     private func callProgress(_ callID: CallID) -> String {
         let counts = voiceCount(callID)
+        // The duration is the speech still waiting to be named. A call whose voices are all named
+        // has none of that, and "4 of 4 named · 0 sec" read as though the call held no speech.
+        let waiting = model.speakerReviews.contains { $0.callID == callID }
+        guard waiting else { return "\(counts.named) of \(counts.total) named" }
         let spoken = formattedDuration(callSpeechDuration(callID))
         return "\(counts.named) of \(counts.total) named · \(spoken)"
     }

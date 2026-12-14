@@ -50,4 +50,28 @@ struct SystemAudioCheckTests {
 
         #expect(SystemAudioCheck.state(in: directory) == .missing)
     }
+
+    @Test("a track of digital silence is not a captured side, however large the file")
+    func silentTapIsMissing() {
+        // A silent system track compressed to 8% of the microphone track's size.
+        // Its absolute size alone was large enough to pass the old check.
+        #expect(
+            SystemAudioCheck.state(
+                microphoneBytes: 36_000_000,
+                systemBytes: 2_900_000
+            ) == .missing
+        )
+    }
+
+    @Test("a system track that carried speech is still captured at the tighter share")
+    func aQuieterButRealSideIsCaptured() {
+        // The 16 October call wrote a system track of 2.2 MB against 5.1 MB through the
+        // microphone: 43% of it, which is a quiet other side rather than a missing one.
+        #expect(
+            SystemAudioCheck.state(
+                microphoneBytes: 5_100_000,
+                systemBytes: 2_200_000
+            ) == .captured
+        )
+    }
 }

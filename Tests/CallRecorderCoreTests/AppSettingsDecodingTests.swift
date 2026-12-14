@@ -48,6 +48,8 @@ struct AppSettingsDecodingTests {
         #expect(decoded.screenshotsEnabled == false)
         #expect(decoded.screenshotInterval == .fiveSeconds)
         #expect(decoded.screenshotResolution == .fullHD)
+        // An export written before the times could be added carries the words alone.
+        #expect(decoded.exportTimestamps == false)
     }
 
     @Test("leaving the voice count to the detector survives a save")
@@ -122,11 +124,13 @@ struct AppSettingsDecodingTests {
         settings.automaticModelUpdatesEnabled = false
         settings.automaticAppUpdatesEnabled = false
         settings.selectedMicrophoneID = "Built-in"
+        settings.exportTimestamps = true
         let data = try JSONEncoder().encode(settings)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
         #expect(decoded == settings)
         #expect(decoded.automaticModelUpdatesEnabled == false)
         #expect(decoded.automaticAppUpdatesEnabled == false)
+        #expect(decoded.exportTimestamps)
     }
 
     @Test("a settings blob that is not JSON is rejected so defaults apply")

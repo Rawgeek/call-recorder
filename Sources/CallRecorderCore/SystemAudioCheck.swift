@@ -13,8 +13,19 @@ public enum SystemAudioCheck {
     /// Below this, a track is the shell of one rather than audio.
     static let floorBytes = 64 * 1024
 
-    /// The share of the microphone's bytes a system track has to reach to count as recorded.
-    static let microphoneShare = 20
+    /// How many times the microphone's bytes a working system track is expected to hold.
+    ///
+    /// A quarter is the floor, and it was measured rather than guessed. A system track that
+    /// carries speech writes about the same as the microphone or more, because it is stereo at
+    /// 48 kHz against a mono microphone: the healthy calls in the library sit between 0.8 and 2.0
+    /// times the microphone's size. A track of exact silence is compressed far below that: the
+    /// regression case wrote 2.9 MB against 36 MB of microphone over the same 106 minutes, 8%.
+    ///
+    /// The share used to be a twentieth, which accepted that call as whole. A tap bound to a
+    /// Bluetooth route already in call mode delivers zeroes, and zeroes compress to almost nothing,
+    /// so this is the number that separates "the other side is quiet" from "the other side is not
+    /// there at all".
+    static let microphoneShare = 4
 
     /// The state the two track sizes describe, or nil when they cannot tell.
     ///

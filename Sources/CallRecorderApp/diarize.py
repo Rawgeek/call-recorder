@@ -54,6 +54,21 @@ TURN_MODEL: Final = "nvidia/Nemotron-3-Diarization@a435e9867d79e789e90053f9b6d68
 TURN_MODEL_ID: Final = "nvidia/Nemotron-3-Diarization"
 TURN_MODEL_REVISION: Final = "a435e9867d79e789e90053f9b6d6834053af564a"
 
+SPEAKER_MODELS: Final = (
+    (TURN_MODEL_ID, TURN_MODEL_REVISION, (
+        "config.json",
+        "processor_config.json",
+        "model.safetensors",
+    )),
+    (EMBEDDING_PIPELINE, EMBEDDING_REVISION, (
+        "config.yaml",
+        "embedding/pytorch_model.bin",
+        "plda/plda.npz",
+        "plda/xvec_transform.npz",
+        "segmentation/pytorch_model.bin",
+    )),
+)
+
 #: What the app reads when a model the run needs is not in the local cache.
 #:
 #: The cache is not the app's: it is the one every Hugging Face client on this Mac shares, and on
@@ -302,22 +317,19 @@ def cache_directory() -> str:
 
 
 def missing_cached_models() -> list[str]:
-    """The models the local cache does not hold, named the way the cache addresses them.
-
-    A cached model costs one directory listing, and nothing here reads a weight. A missing one is
-    named rather than loaded, because loading it raises from inside the library with nothing said
-    about the cache that is not there.
-    """
+    """Find incomplete snapshots without loading weights."""
     from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
 
     missing: list[str] = []
-    for repository, revision in (
-        (TURN_MODEL_ID, TURN_MODEL_REVISION),
-        (EMBEDDING_PIPELINE, EMBEDDING_REVISION),
-    ):
+    for repository, revision, files in SPEAKER_MODELS:
         try:
-            snapshot_download(repository, revision=revision, local_files_only=True)
-        except Exception:  # noqa: BLE001 - one that cannot be read here is not here
+            snapshot = Path(snapshot_download(repository, revision=revision, local_files_only=True))
+        except LocalEntryNotFoundError:
+            missing.append(f"{repository}@{revision[:7]}")
+            continue
+        # A local snapshot can contain just the public README of a gated model.
+        if any(not (snapshot / filename).is_file() for filename in files):
             missing.append(f"{repository}@{revision[:7]}")
     return missing
 
@@ -363,11 +375,8 @@ def download_models() -> int:
     from huggingface_hub import snapshot_download
 
     downloaded: list[str] = []
-    for repository, revision in (
-        (TURN_MODEL_ID, TURN_MODEL_REVISION),
-        (EMBEDDING_PIPELINE, EMBEDDING_REVISION),
-    ):
-        snapshot_download(repository, revision=revision)
+    for repository, revision, files in SPEAKER_MODELS:
+        snapshot_download(repository, revision=revision, allow_patterns=list(files))
         downloaded.append(f"{repository}@{revision[:7]}")
     emit({"models": downloaded})
     return 0
@@ -877,7 +886,10 @@ def main() -> int:
     except Exception as error:  # noqa: BLE001 - a cache that is not there is a report, not a crash
         if not is_missing_from_cache(error):
             raise
-        emit_not_cached(missing_cached_models())
+        missing = missing_cached_models()
+        if not missing:
+            raise
+        emit_not_cached(missing)
         return 3
     emit(payload)
     return 0

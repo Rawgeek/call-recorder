@@ -1,4 +1,4 @@
-# Call Recorder 0.1.45 — install, features, and Codex MCP
+# Call Recorder 0.1.46 — install, features, and Codex MCP
 
 Call Recorder is a local macOS menu-bar app for meetings and calls. It records both sides
 of a call, transcribes them with Qwen3-ASR on this Mac or with a speech endpoint you choose,
@@ -45,7 +45,7 @@ materials on macOS 15. No third-party design dependency is used.
 
 ## 2. Install the compiled app
 
-1. Unzip CallRecorder-0.1.45.zip.
+1. Unzip CallRecorder-0.1.46.zip.
 2. Move Call Recorder.app to /Applications.
 3. First launch only: right-click the app and choose Open. This build is signed locally,
    not notarized by Apple, so a double-click shows a warning. After the first open, a
