@@ -587,4 +587,139 @@ struct GlossaryCorrectorTests {
         #expect(suggestions.isEmpty)
     }
 
+    @Test("ordinary English and Russian words are not fuzzily rewritten next to glossary terms")
+    func keepsOrdinarySpeechOutOfFuzzyMatches() {
+        let terms = [
+            term("Loop", aliases: []),
+            term("Reap", aliases: []),
+            term("John", aliases: []),
+            term("Salla", aliases: []),
+            term("Rasa", aliases: []),
+            term("CartRover", aliases: []),
+            term("Airhouse", aliases: []),
+            term("Whisper", aliases: []),
+        ]
+        let text = [
+            "CartRover had a good plan to read and join the same file in that case.",
+            "CartRover работает быстрее, и этот вопрос про заказ на склад проверим завтра.",
+        ].joined(separator: "\n")
+
+        let (corrected, suggestions) = GlossaryCorrector.applyingSuggestedAliases(text, terms: terms)
+
+        #expect(corrected == text)
+        #expect(suggestions.isEmpty)
+    }
+
+    @Test("regular English plurals are not fuzzily stripped to singular via letters or phonetics")
+    func keepsRegularEnglishPlurals() {
+        let terms = [
+            term("CartRover", aliases: []),
+            term("Warehouse", aliases: []),
+            term("Meridian", aliases: []),
+            term("DeepSeek", aliases: []),
+        ]
+        // Includes an exact context term ("CartRover") so mentionsTerm passes; "warehouses" shares
+        // the exact phonetic key "frfs" with "Warehouse" at edit distance 1 and must stay plural.
+        let text = "CartRover supports multiple warehouses, Meridians, and DeepSeeks."
+
+        let (corrected, suggestions) = GlossaryCorrector.applyingSuggestedAliases(text, terms: terms)
+
+        #expect(corrected == text)
+        #expect(suggestions.isEmpty)
+    }
+
+    @Test("long cross-script words with mismatched consonant keys are not fuzzily rewritten")
+    func rejectsLongCrossScriptConsonantMismatch() {
+        let terms = [
+            term("CartRover", aliases: []),
+            term("Registration", aliases: []),
+        ]
+        let text = "CartRover проверил регистрация перед релизом."
+
+        let (corrected, suggestions) = GlossaryCorrector.applyingSuggestedAliases(text, terms: terms)
+
+        #expect(corrected == text)
+        #expect(suggestions.isEmpty)
+    }
+
+    @Test("settled multiword phrases stay protected during both fuzzy discovery and replacement")
+    func protectsSettledMultiwordPhraseDuringFuzzyReplacement() {
+        let terms = [
+            term("Alex Miller", aliases: []),
+            term("Meller", aliases: []),
+            term("CartRover", aliases: []),
+        ]
+        // "Miller" appears standalone (eligible 1-edit match to "Meller" on a 6-letter same-script
+        // word) AND inside the declared preferred phrase "Alex Miller". Only the standalone
+        // occurrence may be rewritten; "Alex Miller" must remain intact.
+        let transcript = SpeechTranscript(
+            language: "en",
+            segments: [
+                TranscriptSegment(
+                    startMs: 0,
+                    endMs: 2_000,
+                    text: "Alex Miller checked CartRover and Miller shipped it."
+                )
+            ],
+            reader: "TestReader"
+        )
+
+        let (directText, _) = GlossaryCorrector.applyingSuggestedAliases(
+            transcript.text,
+            terms: terms
+        )
+        #expect(directText == "Alex Miller checked CartRover and Meller shipped it.")
+
+        let outcome = transcript.applyingSuggestedGlossary(terms: terms)
+        #expect(outcome.transcript.text == "Alex Miller checked CartRover and Meller shipped it.")
+        #expect(outcome.corrections == 1)
+        #expect(outcome.transcript.reader == "TestReader")
+    }
+
+    @Test("matchedTerms finds only terms present on word boundaries in the final text")
+    func matchedTermsRespectsWordBoundariesAndOrder() {
+        let terms = [
+            term("C++", aliases: ["C plus plus"]),
+            term("Globex", aliases: ["Globexx"]),
+            term("Priya", aliases: []),
+            term("Priya Singh", aliases: []),
+            term("Meridian", aliases: []),
+        ]
+
+        let matched = GlossaryCorrector.matchedTerms(
+            in: "Priya Singh builds Globex in C++ without MeridianShip.",
+            terms: terms
+        )
+
+        #expect(matched.map(\.preferred) == ["C++", "Globex", "Priya Singh"])
+        #expect(GlossaryCorrector.matchedTerms(in: "", terms: terms).isEmpty)
+    }
+
+    @Test("sanitizer trims, deduplicates folded aliases, and drops self-aliases")
+    func sanitizerNormalizesAliasesLosslessly() {
+        let cleaned = GlossarySanitizer.normalizeAliases(
+            preferred: "  AfterShip  ",
+            aliases: [
+                "AfterShip",
+                "aftership",
+                "  ",
+                "After  Ship",
+                "after ship",
+                "Áfter Ship",
+                "After-Ship",
+            ]
+        )
+
+        #expect(cleaned == ["After Ship", "After-Ship"])
+
+        // Canonical NFD folding preserves distinct symbol/spelling aliases while still removing
+        // combining-mark-only duplicates, matching MCP normalization identically.
+        #expect(GlossarySanitizer.normalizeAliases(preferred: "CO₂", aliases: ["CO2", "co₂"]) == ["CO2"])
+        #expect(
+            GlossarySanitizer.normalizeAliases(preferred: "Straße", aliases: ["Strasse", "straße"])
+                == ["Strasse"]
+        )
+        #expect(GlossarySanitizer.normalizeAliases(preferred: "Артём", aliases: ["Артем"]) == [])
+    }
+
 }

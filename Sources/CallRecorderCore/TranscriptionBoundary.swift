@@ -171,7 +171,10 @@ public struct SpeechTranscript: Codable, Equatable, Sendable {
                 )
             )
         }
-        return (SpeechTranscript(language: language, segments: correctedSegments), total)
+        return (
+            SpeechTranscript(language: language, segments: correctedSegments, reader: reader),
+            total
+        )
     }
 
     /// Convenience for a single transcript. Prefer passing a prepared matcher when correcting
@@ -192,17 +195,24 @@ public struct SpeechTranscript: Codable, Equatable, Sendable {
     /// This pass reads the whole call for what its words are and how often each comes back, then
     /// writes the corrections segment by segment, so timing and speaker labels are untouched.
     public func applyingSuggestedGlossary(
-        terms: [GlossaryTerm]
+        terms: [GlossaryTerm],
+        protectedTerms: [GlossaryTerm]? = nil
     ) -> (
         transcript: SpeechTranscript,
         corrections: Int,
         suggestions: [GlossaryCorrector.Suggestion]
     ) {
         guard !terms.isEmpty else { return (self, 0, []) }
-        let suggestions = GlossaryCorrector.suggestedAliases(in: text, terms: terms)
+        let suggestions = GlossaryCorrector.suggestedAliases(
+            in: text,
+            terms: terms,
+            protectedTerms: protectedTerms
+        )
         guard !suggestions.isEmpty else { return (self, 0, []) }
+        let matcher = GlossaryCorrector.matcher(for: protectedTerms ?? terms)
         // Longest first, so a longer invented spelling is replaced before a shorter one that starts
-        // the same way can cut into it.
+        // the same way can cut into it. Settled preferred-spelling spans stay protected so a
+        // standalone hit cannot rewrite inside a declared multiword name.
         let ordered = suggestions.sorted { $0.found.count > $1.found.count }
         var correctedSegments: [TranscriptSegment] = []
         correctedSegments.reserveCapacity(segments.count)
@@ -211,16 +221,15 @@ public struct SpeechTranscript: Codable, Equatable, Sendable {
             var output = segment.text
             var replaced = 0
             for suggestion in ordered {
-                let occurrences = GlossaryCorrector.words(in: output)
-                    .filter { $0.lowercased() == suggestion.found.lowercased() }
-                    .count
-                guard occurrences > 0 else { continue }
-                output = GlossaryCorrector.replacing(
+                let outcome = GlossaryCorrector.replacing(
                     suggestion.found,
                     with: suggestion.preferred,
-                    in: output
+                    in: output,
+                    protectedBy: matcher
                 )
-                replaced += occurrences
+                guard outcome.replacements > 0 else { continue }
+                output = outcome.text
+                replaced += outcome.replacements
             }
             guard replaced > 0 else {
                 correctedSegments.append(segment)
@@ -240,7 +249,7 @@ public struct SpeechTranscript: Codable, Equatable, Sendable {
             )
         }
         return (
-            SpeechTranscript(language: language, segments: correctedSegments),
+            SpeechTranscript(language: language, segments: correctedSegments, reader: reader),
             total,
             suggestions
         )
