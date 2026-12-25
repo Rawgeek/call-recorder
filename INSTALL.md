@@ -17,7 +17,7 @@ Speech reader.
 - Local calls are read by GigaAM Multilingual v2 (771M, FP16, MLX). It reads Russian, English,
   and Russian + English code-switching in one pass with word-level timestamps.
 - The model and the runtime it needs are one card in **Settings > Models**. The runtime is a
-  Python environment the app keeps beside its models and builds from Python 3.10 through 3.14 on
+  Python environment the app keeps beside its models and builds from Python 3.11 through 3.15 on
   this Mac, then installs pinned `mlx` and `sentencepiece` plus compatible `numpy`. Both halves are
   downloads. Upgrading from a Qwen3-ASR build downloads the new 1.5 GiB model and keeps existing
   transcript metadata; you can remove the old folder under
@@ -39,10 +39,10 @@ materials on macOS 15. No third-party design dependency is used.
 
 - Apple silicon Mac running macOS 15 (Sequoia) or newer.
 - Local audio tools: brew install ffmpeg
-- Python 3.10 through 3.14, which the app uses once to build the environment the transcription
-  model runs in: brew install python@3.14, or the installer from python.org. The app finds
+- Python 3.11 through 3.15, which the app uses once to build the environment the transcription
+  model runs in: brew install python3, or the installer from python.org. The app finds
   compatible versions in /opt/homebrew/bin, /usr/local/bin, or /usr/bin. /usr/bin/python3 on macOS
-  is older than 3.10, and Python 3.15 is not yet supported by the pinned MLX wheel.
+  is older than 3.11, so a newer Python has to be installed.
 - Optional, for speaker labels: a local Python environment with pyannote.audio (step 5).
 
 ## 2. Install the compiled app
@@ -56,7 +56,7 @@ materials on macOS 15. No third-party design dependency is used.
    capture is what records the other side of the call.
 5. Open the menu-bar icon -> Settings:
    - Models: press Set Up beside the speech runtime, then download the transcription model
-     (GigaAM Multilingual v2, 1.5 GiB). Setting the runtime up uses Python 3.10 through 3.14 on
+     (GigaAM Multilingual v2, 1.5 GiB). Setting the runtime up uses Python 3.11 through 3.15 on
      this Mac, makes an environment beside the models, and fetches `mlx`, `sentencepiece`, and
      `numpy`. Everything runs locally. A call waits for whichever half is missing, and the row
      says which one it is. Speech reader below it can send each track to an OpenAI-compatible
@@ -100,11 +100,10 @@ matched against, and the app learns that profile when you confirm a name. All of
 2. Create a Python environment with the packages:
 
        python3 -m venv ~/pyannote-env
-       ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa
-       ~/pyannote-env/bin/pip install "transformers @ git+https://github.com/huggingface/transformers@f324707307757d9c0b8dac1c4462eceff911fa2f"
+       ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa "transformers>=5.18"
 
-   The turn model is read by transformers 5.18, which is not on PyPI yet, so that revision is
-   pinned. Both models are downloaded once, on first use, into the Hugging Face cache.
+   Nemotron 3 Diarization requires transformers 5.18 or newer from PyPI. Both models are downloaded
+   once, on first use, into the Hugging Face cache.
 
 3. In the app: open Review Speakers (the menu-bar panel, or Settings -> Recovery ->
    Review Speakers...), then Speaker setup -> Choose Python Environment, and select
@@ -265,7 +264,7 @@ Biome checks.
 | --- | --- |
 | ffmpeg and ffprobe are required | brew install ffmpeg, then restart the app. |
 | No transcript after a call | Settings -> Models: set up the speech runtime if the row asks for it, and download the transcription model if it says Not installed. Both halves are needed, and the row says which one is missing. |
-| "No compatible Python (3.10 to 3.14) was found on this Mac" | Install Python 3.14 (brew install python@3.14, or python.org), then press Set Up again. |
+| "No Python 3.11 to 3.15 was found on this Mac" | Install Python (brew install python3, or python.org), then press Set Up again. |
 | "Other versions" beside the speech runtime | A package in the environment is not the version this build reads with. Press Reinstall; the pinned versions are put back. |
 | A call was read but the words stop partway | Retry the call from Settings -> Recovery. If it happens again, export diagnostics: the reader names the pieces it dropped in the log. |
 | Transcript saved, speakers unnamed | Speaker detection failed or was never set up. Open Review Speakers and retry; the audio is retained until speakers are reviewed. |

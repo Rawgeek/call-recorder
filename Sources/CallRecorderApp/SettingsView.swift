@@ -1072,8 +1072,9 @@ struct ModelSettingsView: View {
             title: "Speech runtime",
             detail: speechRuntimeDetail,
             info: "The transcription model runs on Apple MLX inside Python. The app installs "
-                + "mlx, numpy, and sentencepiece into a Python 3.10–3.14 environment beside its "
-                + "models, and runs the bundled GigaAM inference code in it. Speaker analysis "
+                + "mlx, sentencepiece, and numpy into a Python "
+                + "\(SpeechEnvironmentInterpreter.supportedVersionRangeLabel) environment beside "
+                + "its models, and runs the bundled GigaAM inference code in it. Speaker analysis "
                 + "runs in the same environment.",
             warning: speechRuntimeNeedsAttention
         ) {
@@ -1085,6 +1086,14 @@ struct ModelSettingsView: View {
                     CRButton(title: "Set Up", kind: .primary) { runtime.install() }
                 } else {
                     CRStatusChip(tone: .failed, text: "No Python")
+                }
+            case .unsupportedPython(let version):
+                CRStatusChip(
+                    tone: runtime.canBuildEnvironment ? .waiting : .failed,
+                    text: "Python \(version)"
+                )
+                if runtime.canBuildEnvironment {
+                    CRButton(title: "Rebuild", kind: .primary) { runtime.install() }
                 }
             case .missingModules:
                 CRButton(title: "Install", kind: .primary) { runtime.install() }
@@ -1116,10 +1125,16 @@ struct ModelSettingsView: View {
         case .noPython:
             return model.speechRuntime.canBuildEnvironment
                 ? "The app runs the reader in a Python environment of its own, beside its models, "
-                    + "and that environment is not here yet. Setting it up uses Python 3.10 to 3.14 "
-                    + "on this Mac and installs mlx, sentencepiece, and numpy."
+                    + "and that environment is not here yet. Setting it up uses Python "
+                    + "\(SpeechEnvironmentInterpreter.supportedVersionRangeLabel) on this Mac and "
+                    + "installs mlx, sentencepiece, and numpy."
                 : "The Python environment chosen in Speaker setup is not there. Choose another in "
                     + "Review Speakers, Speaker setup."
+        case .unsupportedPython(let version):
+            return SpeechRuntime.unsupportedInterpreterMessage(
+                version: version,
+                canBuild: model.speechRuntime.canBuildEnvironment
+            )
         case .missingModules:
             return "Python is here; the required MLX speech modules are not all installed."
         case .otherVersions(let installed):
@@ -1138,7 +1153,7 @@ struct ModelSettingsView: View {
 
     private var speechRuntimeNeedsAttention: Bool {
         switch model.speechRuntime.state {
-        case .failed, .noPython, .otherVersions:
+        case .failed, .noPython, .unsupportedPython, .otherVersions:
             return true
         case .ready, .installing, .missingModules:
             return false

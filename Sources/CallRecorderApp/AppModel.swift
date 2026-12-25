@@ -729,16 +729,6 @@ final class AppModel {
         }
         updateStartAtLogin()
         startApplicationActivity()
-        // Nothing of ours is running this early, so a model server still holding one of this app's
-        // model files is a leftover from a build that crashed or that leaked, and it goes before
-        // anything else happens.
-        let modelsDirectory = applicationDirectory.appending(
-            path: "models",
-            directoryHint: .isDirectory
-        )
-        Task.detached(priority: .utility) {
-            OrphanedModelServers.endLeftovers(modelsDirectory: modelsDirectory)
-        }
         // Read through the setting every time, so turning automatic updates off takes effect at
         // the next check rather than at the next launch.
         appUpdater.automaticUpdatesEnabled = { [weak self] in

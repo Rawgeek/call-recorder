@@ -3,10 +3,10 @@
 ## Requirements
 
 - Apple silicon Mac, macOS 15 (Sequoia) or newer.
-- Homebrew packages: `ffmpeg`, and Python 3.10 through 3.14 (`python@3.14`). The app uses the
+- Homebrew packages: `ffmpeg`, and Python 3.11 through 3.15 (`python3`). The app uses the
   Python once to build the environment the transcription model runs in.
 - Optional, for speaker labels: that same environment holding `pyannote.audio`, `librosa`, and
-  transformers 5.18, plus the local speaker models.
+  `transformers` 5.18 or newer, plus the local speaker models.
 
 ## From a release
 
@@ -24,7 +24,7 @@
 ## From source
 
 ```sh
-brew install ffmpeg python@3.14 bun
+brew install ffmpeg python3 bun
 git clone https://github.com/Rawgeek/call-recorder.git
 cd call-recorder
 swift build -c release
@@ -45,8 +45,7 @@ voice, so both are needed.
    in once (`hf auth login`). Nemotron 3 Diarization is not gated.
 2. ```sh
    python3 -m venv ~/pyannote-env
-   ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa
-   ~/pyannote-env/bin/pip install "transformers @ git+https://github.com/huggingface/transformers@f324707307757d9c0b8dac1c4462eceff911fa2f"
+   ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa "transformers>=5.18"
    ```
 3. In the app, open Review Speakers -> Speaker setup -> Choose Python Environment and select
    `~/pyannote-env/bin/python3`, then press **Check Speaker Setup**. If the check says the models

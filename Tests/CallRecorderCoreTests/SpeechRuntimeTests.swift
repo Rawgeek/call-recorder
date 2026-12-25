@@ -14,24 +14,22 @@ struct SpeechRuntimeVersionTests {
     func pinsBecomeVersions() {
         let expected = SpeechRuntimeRequirement.expectedVersions
 
-        #expect(expected["mlx"] == "0.32.2")
+        #expect(expected["mlx"] == "0.33.0")
         #expect(expected["sentencepiece"] == "0.2.3")
-        // NumPy uses a version range so shared Python 3.10-3.14 speaker environments are preserved.
+        // NumPy uses a version range so shared Python 3.11-3.15 speaker environments are preserved.
         #expect(expected["numpy"] == nil)
         #expect(expected.count == 2)
     }
 
     @Test("the spellings of a distribution name are one name")
     func namesAreFolded() {
-        // The pin writes mlx-audio and its own metadata answers mlx_audio; a check that treated
-        // those as two names would report every environment as holding another version.
         #expect(
-            SpeechRuntimeRequirement.distributionKey("mlx_audio")
-                == SpeechRuntimeRequirement.distributionKey("mlx-audio")
+            SpeechRuntimeRequirement.distributionKey("sentence_piece")
+                == SpeechRuntimeRequirement.distributionKey("sentence-piece")
         )
         #expect(
-            SpeechRuntimeRequirement.distributionKey("Qwen3.ASR")
-                == SpeechRuntimeRequirement.distributionKey("qwen3-asr")
+            SpeechRuntimeRequirement.distributionKey("GigaAM.MLX")
+                == SpeechRuntimeRequirement.distributionKey("gigaam-mlx")
         )
     }
 
@@ -112,12 +110,47 @@ struct SpeechEnvironmentTests {
 
     @Test("the supported version bounds are named")
     func theFloorIsNamed() {
-        #expect(SpeechEnvironmentInterpreter.minimumVersion == (3, 10))
-        #expect(SpeechEnvironmentInterpreter.exclusiveMaximumVersion == (3, 15))
-        #expect(SpeechEnvironmentInterpreter.candidates.contains("/opt/homebrew/bin/python3.14"))
+        #expect(SpeechEnvironmentInterpreter.minimumVersion == (3, 11))
+        #expect(SpeechEnvironmentInterpreter.exclusiveMaximumVersion == (3, 16))
+        #expect(SpeechEnvironmentInterpreter.candidates.contains("/opt/homebrew/bin/python3.15"))
+        #expect(!SpeechEnvironmentInterpreter.candidates.contains("/opt/homebrew/bin/python3.10"))
         let message = SpeechRuntime.missingInterpreterMessage(canBuild: true)
-        #expect(message.contains("3.10"))
-        #expect(message.contains("3.14"))
+        #expect(message.contains("3.11"))
+        #expect(message.contains("3.15"))
+    }
+
+    @Test("an unsupported existing interpreter reports its version and preserves user-selected paths")
+    func unsupportedInterpreterIsDetected() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "speech-py310-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stub = directory.appending(path: "python3")
+        let script = """
+        #!/bin/sh
+        if echo "$2" | grep -q "version_info\\[:3\\]"; then
+          echo "3.10.14"
+          exit 0
+        fi
+        echo "False"
+        exit 0
+        """
+        try script.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+
+        #expect(SpeechRuntime.probe(python: stub) == .unsupportedPython(version: "3.10.14"))
+        let userMessage = SpeechRuntime.unsupportedInterpreterMessage(
+            version: "3.10.14",
+            canBuild: false
+        )
+        #expect(userMessage.contains("3.10.14"))
+        #expect(userMessage.contains("Speaker setup"))
+        let managedMessage = SpeechRuntime.unsupportedInterpreterMessage(
+            version: "3.10.14",
+            canBuild: true
+        )
+        #expect(managedMessage.contains("Rebuild"))
     }
 
     @Test("a missing interpreter that the app may not build is reported as gone")

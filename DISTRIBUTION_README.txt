@@ -3,7 +3,7 @@ Call Recorder 0.1.45
 Requirements
 - Apple silicon Mac running macOS 15 or newer.
 - Install local audio tools: brew install ffmpeg
-- Install Python 3.10 through 3.14 (brew install python@3.14, or python.org). The app uses it
+- Install Python 3.11 through 3.15 (brew install python3, or python.org). The app uses it
   once to build the environment the transcription model runs in, beside the app's own models.
 
 Setup
@@ -12,7 +12,7 @@ Setup
 3. Allow Microphone and Screen & System Audio Recording when macOS asks.
 4. Open Settings > Models. Under Speech, press Set Up beside the speech runtime, then download the
    transcription model (GigaAM Multilingual v2, 1.5 GiB). The runtime is a Python environment
-   built from Python 3.10 through 3.14 on this Mac (`mlx`, `sentencepiece`, and `numpy`); both
+   built from Python 3.11 through 3.15 on this Mac (`mlx`, `sentencepiece`, and `numpy`); both
    halves run locally, and a call waits for whichever half is missing. The indexer runtime, about
    36 MB, is fetched the same way. Upgrading from a Qwen3-ASR build keeps old transcripts intact
    and leaves the previous weights under ~/Library/Application Support/CallRecorder/models so you
@@ -67,9 +67,9 @@ setup, or its own at
 which it builds when the transcription model is set up.
 No call audio leaves the Mac unless Remote endpoint is chosen in Settings > Models > Speech
 reader. That choice uploads each track to the endpoint you name. The environment needs
-pyannote.audio, libraries for the mel filter bank (librosa), and transformers 5.18, which is not on
-PyPI yet. Both models are downloaded once, after accepting the
-pyannote/speaker-diarization-community-1 license and signing in to Hugging Face.
+pyannote.audio, librosa, and transformers 5.18 or newer from PyPI. Both models are downloaded
+once, after accepting the pyannote/speaker-diarization-community-1 license and signing in to
+Hugging Face.
 
 If an operation fails, copy its error details or use Settings > Recovery to retry,
 check or back up the database, and export a redacted diagnostics bundle. A failure while
