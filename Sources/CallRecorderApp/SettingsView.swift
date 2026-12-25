@@ -880,6 +880,21 @@ struct ModelSettingsView: View {
                     Toggle("", isOn: $model.settings.transcriptTimestamps)
                         .labelsHidden()
                 }
+                CRSettingsDivider()
+                CRSettingsRow(
+                    title: "Add turn times when exporting",
+                    detail: model.settings.exportTimestamps
+                        ? "Copy Transcript puts each turn's start before its words."
+                        : "Copy Transcript uses the saved file as it is.",
+                    info: "Copy Transcript is how a transcript leaves the app. On, every turn in "
+                        + "the copied text opens with its time, including a call whose saved file "
+                        + "has none. Off by default: the export is the saved file unchanged. The "
+                        + "times come from the saved segments, so a call written before this option "
+                        + "existed can be copied with times without being transcribed again."
+                ) {
+                    Toggle("", isOn: $model.settings.exportTimestamps)
+                        .labelsHidden()
+                }
             }
         }
         .task {

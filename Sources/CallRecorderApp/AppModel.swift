@@ -194,6 +194,14 @@ final class AppModel {
     var speakerReviewFocusCallID: CallID?
     /// The recording a call is played from while its voices are being named.
     private(set) var speakerCallAudioURLs: [CallID: URL] = [:]
+    /// Why a call's timeline and samples could not be read, by call.
+    ///
+    /// The window showed a loading spinner whether the read was still running or had already
+    /// failed, so a transcript the app could not decode looked like work in progress forever. A
+    /// legacy call held a microphone segment whose participant identifier was written as plain
+    /// text; the decoder refused the file, and both the timeline and every sample stayed on
+    /// "Loading…". The failure is kept per call so the surface can name it and offer a retry.
+    private(set) var speakerReviewLoadFailures: [CallID: String] = [:]
     private(set) var speakerReviewCallDates: [CallID: Date] = [:]
     private(set) var voiceProfileSummaries: [VoiceProfileSummary] = []
     private(set) var recoverableArtifacts: [RecoverableArtifact] = []
@@ -342,6 +350,13 @@ final class AppModel {
     /// When the pause began, so the popover's clock has a time to anchor its tick to while the
     /// recorder is stopped. The number it draws does not change; a still clock still needs a pulse.
     private(set) var recordingPausedAt: Date?
+    /// Whether screenshots are on for the call that is running now.
+    ///
+    /// This is deliberately separate from the saved preference. By default, a recording starts
+    /// with screenshots off, so a switch left on for yesterday's call cannot begin photographing
+    /// the screen by itself today. The menu bar switch turns this on for the current call; the
+    /// Settings choice only decides the starting state.
+    private(set) var screenshotsActiveForCurrentCall = false
     var settings: AppSettings {
         didSet {
             // A dismissed reminder belongs to the state it was dismissed in. Switching automatic
@@ -357,13 +372,17 @@ final class AppModel {
             if settings.appUpdateCheckInterval != oldValue.appUpdateCheckInterval {
                 appUpdater.setCheckInterval(settings.appUpdateCheckInterval.seconds)
             }
-            // A switch pressed while the call is still being recorded applies to this call. The
-            // timer and the size are part of the same decision, so changing either restarts the
-            // capture at the current place on the recording's clock.
+            // A choice made in Settings while a call runs applies to that call. The interval and
+            // the size take effect at the current place on the clock; the switch decides whether
+            // this call should be taking pictures at all.
+            if settings.screenshotsEnabled != oldValue.screenshotsEnabled,
+                recorderState.phase == .recording || recorderState.phase == .paused
+            {
+                screenshotsActiveForCurrentCall = settings.screenshotsEnabled
+            }
             if settings.screenshotsEnabled != oldValue.screenshotsEnabled
                 || settings.screenshotInterval != oldValue.screenshotInterval
-                || settings.screenshotResolution != oldValue.screenshotResolution
-            {
+                || settings.screenshotResolution != oldValue.screenshotResolution {
                 syncScreenshotCapture()
             }
             saveSettings()
@@ -870,6 +889,57 @@ final class AppModel {
         captureSession.microphoneLevels.currentDecibels()
     }
 
+    /// What the system track of a running recording is delivering, for the popover's monitor.
+    ///
+    /// Separate from the microphone on purpose: the shared meter answers "has the call gone
+    /// quiet", and this one answers "is the other side arriving at all".
+    func currentSystemDecibels() -> Double? {
+        captureSession.systemLevels.currentDecibels()
+    }
+
+    /// Whether the running capture has stopped writing one of its tracks, and why.
+    ///
+    /// The monitor draws this instead of a level when it is set: a track that failed keeps its
+    /// buffers arriving, so the bars would otherwise go on moving over audio that never reaches
+    /// the file. Nil while both tracks are writing, and while nothing is being recorded.
+    var audioMonitorTrackFailure: String? {
+        guard recorderState.phase == .recording else { return nil }
+        return captureSession.capturingTrackFailure
+    }
+
+    /// Both tracks of whatever is listening now, or an idle reading when nothing is.
+    ///
+    /// A check and a recording are the two ways this app listens, and the monitor draws whichever
+    /// one is running with the same bar. A paused recording is not listening: its capture is
+    /// closed, and a bar holding its last reading would say the microphone is open when it is not.
+    var audioMonitorReading: AudioMonitor.Reading {
+        // The phase says a call is being recorded; the capture says audio is arriving. They differ
+        // in the moment between the two and in a layout render, and a monitor that read the phase
+        // alone called both of those a dead microphone.
+        if recorderState.phase == .recording, captureSession.isCapturing {
+            return AudioMonitor.Reading(
+                listening: true,
+                // Each resume opens a fresh stream and resets both meters.
+                seconds: max(0, recordingStartedAt.map { -$0.timeIntervalSinceNow } ?? 0),
+                microphoneDecibels: currentMicrophoneDecibels(),
+                microphoneHasSignal: captureSession.microphoneLevels.hasHeardSound,
+                systemDecibels: currentSystemDecibels(),
+                systemHasSignal: captureSession.systemLevels.hasHeardSound
+            )
+        }
+        if microphoneCheck.isRunning {
+            return AudioMonitor.Reading(
+                listening: true,
+                seconds: microphoneCheck.secondsListening ?? 0,
+                microphoneDecibels: microphoneCheck.currentDecibels(),
+                microphoneHasSignal: microphoneCheck.microphoneHasSignal,
+                systemDecibels: microphoneCheck.currentSystemDecibels(),
+                systemHasSignal: microphoneCheck.systemHasSignal
+            )
+        }
+        return .idle
+    }
+
     /// Starts or stops the Settings level check on the microphone the next recording would use.
     ///
     /// "Follow the system" is answered by naming no device, because that is the same instruction
@@ -962,8 +1032,33 @@ final class AppModel {
 
     /// The reason the screen photographs are not being written, while they are switched on.
     var screenshotFailure: String? {
-        guard settings.screenshotsEnabled else { return nil }
+        guard screenshotsActiveForCurrentCall else { return nil }
         return screenshotCapture.lastFailure
+    }
+
+    /// The menu-bar switch: screenshots for this call, not for every call from now on.
+    var screenshotsCaptureEnabled: Bool {
+        get {
+            switch recorderState.phase {
+            case .recording, .paused: screenshotsActiveForCurrentCall
+            default: settings.screenshotsEnabled
+            }
+        }
+        set {
+            switch recorderState.phase {
+            case .recording, .paused:
+                screenshotsActiveForCurrentCall = newValue
+                syncScreenshotCapture()
+            default:
+                settings.screenshotsEnabled = newValue
+            }
+        }
+    }
+
+    /// A call has to be running before the quick switch can turn screenshots on.
+    var canToggleScreenshotsForCall: Bool {
+        let inCall = recorderState.phase == .recording || recorderState.phase == .paused
+        return inCall && (screenshotsActiveForCurrentCall || screenRecordingGranted)
     }
 
     var backgroundFailures: [BackgroundFinalizationFailure] {
@@ -1124,6 +1219,7 @@ final class AppModel {
         recordingStartedAt = nil
         recordedSecondsBeforePause = 0
         recordingPausedAt = nil
+        screenshotsActiveForCurrentCall = false
         screenshotCapture.stop()
     }
 
@@ -1421,6 +1517,7 @@ final class AppModel {
             speakerCallScreenshots = [:]
             speakerReviewCallIDs = []
             speakerCallAudioURLs = [:]
+            speakerReviewLoadFailures = [:]
             speakerReviewsByCluster = [:]
             return
         }
@@ -1454,6 +1551,7 @@ final class AppModel {
         var timelines: [CallID: SpeakerTimeline] = [:]
         var audioURLs: [CallID: URL] = [:]
         var byCluster: [SpeakerClusterID: SpeakerReviewItem] = [:]
+        let refreshedCalls = Set(grouped.keys)
         for (callID, reviews) in grouped {
             do {
                 guard
@@ -1471,16 +1569,89 @@ final class AppModel {
                 audioURLs[callID] = reading.audioURL
                 dates[callID] = reading.startedAt
                 voiceCounts[callID] = reading.count
+                speakerReviewLoadFailures[callID] = nil
             } catch {
+                speakerReviewLoadFailures[callID] = Self.speakerReviewLoadMessage(for: error)
                 report(error, context: "Speaker Review Evidence", category: .processing)
             }
         }
-        speakerReviewEvidence = evidence
+        // A call the user opened is read on its own, including one whose voices are all named and
+        // which therefore has no entry in grouped. This refresh used to replace the per-call maps
+        // with the pending calls alone, dropping the open call's timeline, recording, and voice
+        // count while leaving its screenshots in place: the window kept the roster and the
+        // screenshot track but lost every voice row. Preserve unread entries still in the chooser.
+        let listedCalls = Set(candidateIDs)
+        speakerTimelines = Self.mergedSpeakerCallData(
+            keeping: speakerTimelines,
+            refreshed: timelines,
+            refreshedCalls: refreshedCalls,
+            listedCalls: listedCalls
+        )
+        speakerCallAudioURLs = Self.mergedSpeakerCallData(
+            keeping: speakerCallAudioURLs,
+            refreshed: audioURLs,
+            refreshedCalls: refreshedCalls,
+            listedCalls: listedCalls
+        )
+        speakerVoiceCounts = Self.mergedSpeakerCallData(
+            keeping: speakerVoiceCounts,
+            refreshed: voiceCounts,
+            refreshedCalls: refreshedCalls,
+            listedCalls: listedCalls
+        )
+        // The samples and the review rows behind a clicked name are read by the call's own load and
+        // are keyed by voice rather than by call. A voice on a call the refresh did not read is
+        // kept too, or clicking a named row above would open a card that waits for samples for
+        // ever.
+        let preservedClusters = Set(
+            speakerReviewsByCluster.compactMap { clusterID, voice in
+                listedCalls.contains(voice.callID) && !refreshedCalls.contains(voice.callID)
+                    ? clusterID : nil
+            }
+        )
+        speakerReviewEvidence = Self.mergedSpeakerVoiceData(
+            keeping: speakerReviewEvidence,
+            keptClusters: preservedClusters,
+            refreshed: evidence
+        )
+        speakerReviewsByCluster = Self.mergedSpeakerVoiceData(
+            keeping: speakerReviewsByCluster,
+            keptClusters: preservedClusters,
+            refreshed: byCluster
+        )
         speakerReviewCallDates = dates
-        speakerVoiceCounts = voiceCounts
-        speakerTimelines = timelines
-        speakerCallAudioURLs = audioURLs
-        speakerReviewsByCluster = byCluster
+    }
+
+    /// One call's cached read beside the fresh reads of the calls still waiting for a name.
+    ///
+    /// A refreshed call replaces its old entry, including when its read failed and it now has
+    /// none, so a broken timeline is not described by stale rows. A call the refresh did not read
+    /// keeps the entry the window loaded for it, which is what makes a fully named call stay on
+    /// screen while the review list reloads.
+    nonisolated static func mergedSpeakerCallData<Value>(
+        keeping loaded: [CallID: Value],
+        refreshed: [CallID: Value],
+        refreshedCalls: Set<CallID>,
+        listedCalls: Set<CallID>
+    ) -> [CallID: Value] {
+        var merged = loaded.filter {
+            listedCalls.contains($0.key) && !refreshedCalls.contains($0.key)
+        }
+        for (callID, value) in refreshed where listedCalls.contains(callID) {
+            merged[callID] = value
+        }
+        return merged
+    }
+
+    /// The same rule for the data keyed by voice.
+    nonisolated static func mergedSpeakerVoiceData<Value>(
+        keeping loaded: [SpeakerClusterID: Value],
+        keptClusters: Set<SpeakerClusterID>,
+        refreshed: [SpeakerClusterID: Value]
+    ) -> [SpeakerClusterID: Value] {
+        var merged = loaded.filter { keptClusters.contains($0.key) }
+        merged.merge(refreshed) { _, new in new }
+        return merged
     }
 
     /// Dates for the chooser must include named calls beyond the five menu-bar recents.
@@ -1511,9 +1682,20 @@ final class AppModel {
             speakerTimelines[callID] = reading.timeline
             speakerCallAudioURLs[callID] = reading.audioURL
             speakerCallScreenshots[callID] = reading.screenshots
+            speakerReviewLoadFailures[callID] = nil
         } catch {
+            speakerReviewLoadFailures[callID] = Self.speakerReviewLoadMessage(for: error)
             report(error, context: "Speaker Review Call", category: .processing)
         }
+    }
+
+    /// A sentence for a call whose timeline or samples could not be read.
+    private static func speakerReviewLoadMessage(for error: Error) -> String {
+        if error is DecodingError {
+            return "This call's transcript is saved in a shape this version cannot read."
+        }
+        let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? "This call's transcript could not be read." : message
     }
 
     private struct SpeakerCallSource {
@@ -2087,9 +2269,17 @@ final class AppModel {
                 let markdown = record.flatMap { record in
                     try? String(contentsOf: URL(filePath: record.markdownPath), encoding: .utf8)
                 }
+                let normalizedJSON = record.flatMap { record in
+                    try? Data(contentsOf: URL(filePath: record.jsonPath))
+                }
+                let exported = TranscriptExport.text(
+                    storedMarkdown: markdown,
+                    normalizedJSON: normalizedJSON,
+                    addsTimestamps: settings.exportTimestamps
+                )
                 let transcript: String?
-                if let markdown {
-                    transcript = markdown
+                if let exported {
+                    transcript = exported
                 } else {
                     transcript = try await store.transcriptText(for: call.id)
                 }
@@ -3296,8 +3486,10 @@ final class AppModel {
                 )
                 apply(.manualStart(sessionID: sessionID))
             }
-            // The phase is what the screenshot timer checks, so it starts after the reducer has
-            // put the recording on screen rather than while the call is still idle.
+            // Every call starts with screenshots off unless the person has explicitly asked for
+            // them to start by themselves. The quick switch in the popover turns them on for the
+            // call that is running.
+            screenshotsActiveForCurrentCall = settings.screenshotsEnabled
             syncScreenshotCapture()
         } catch {
             if AudioCaptureSession.isScreenRecordingPermissionDeniedError(error) {
@@ -3358,7 +3550,7 @@ final class AppModel {
     private func syncScreenshotCapture() {
         guard
             ScreenshotCaptureEligibility.shouldStart(
-                enabled: settings.screenshotsEnabled,
+                enabled: screenshotsActiveForCurrentCall,
                 recording: recorderState.phase == .recording,
                 permissionGranted: screenRecordingGranted,
                 hasDirectory: activeSessionDirectory != nil,
@@ -3496,6 +3688,7 @@ final class AppModel {
         cancelAutomaticStopGrace()
         recordingLimitTask?.cancel()
         recordingLimitTask = nil
+        screenshotsActiveForCurrentCall = false
         captureOperationInFlight = true
         screenshotCaptureTransitioning = true
         defer {
@@ -3547,7 +3740,8 @@ final class AppModel {
                     minimumSeconds: minimum
                 )
             if discarding || tooShortToKeep {
-                _ = try artifactRecovery.discardCall(
+                guard let store else { throw AudioCaptureError.notCapturing }
+                _ = try await RecordingDisposal(recovery: artifactRecovery, store: store).discard(
                     activeCallID,
                     sourceDirectory: activeSessionDirectory
                 )
@@ -3637,6 +3831,7 @@ final class AppModel {
     private func discardCurrentCall() async {
         guard RecordingDiscard.intent(for: recorderState.phase) == .discardHeld else { return }
         guard
+            let store,
             let callID = activeCallID,
             let source = activeSessionDirectory
                 ?? finalizedAudioURL?.deletingLastPathComponent()
@@ -3645,7 +3840,10 @@ final class AppModel {
             return
         }
         do {
-            _ = try artifactRecovery.discardCall(callID, sourceDirectory: source)
+            _ = try await RecordingDisposal(recovery: artifactRecovery, store: store).discard(
+                callID,
+                sourceDirectory: source
+            )
             clearRecordingContext()
             apply(.discard)
             recoverableArtifacts = try artifactRecovery.items()

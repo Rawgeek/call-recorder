@@ -1,4 +1,4 @@
-Call Recorder 0.1.45
+Call Recorder 0.1.46
 
 Requirements
 - Apple silicon Mac running macOS 15 or newer.

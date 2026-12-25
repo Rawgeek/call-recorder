@@ -74,8 +74,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Whether a call keeps a photograph of the screen as it is recorded.
     ///
     /// Off by default: the audio is the record, and a picture of the whole display can hold
-    /// anything the person had open. The menu bar carries the same switch, so it can be turned on
-    /// for one call without a trip through Settings.
+    /// anything the person had open. This decides only whether a call starts with pictures;
+    /// the menu bar switch turns them on for the call that is already running.
     public var screenshotsEnabled: Bool
     /// How far apart two screen photographs are taken.
     public var screenshotInterval: ScreenshotInterval
@@ -112,6 +112,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// paragraph is machine furniture. A call whose notes are searched by when something was said
     /// turns it on, and every turn then opens with its time.
     public var transcriptTimestamps: Bool
+    /// Whether Copy Transcript puts the time each turn started before its words.
+    ///
+    /// Off by default. An exported transcript is pasted into notes, a message, or another app, and
+    /// the times are added when the copy is made rather than when the file was written. The times
+    /// come from the saved segments, so they can be added to a call whose file has none.
+    public var exportTimestamps: Bool
     /// The glossary repair rules that were in force when the saved transcripts were last
     /// rewritten, or nil when that has never happened.
     ///
@@ -156,6 +162,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case remoteSpeechModel
         case remoteSpeechTimeoutSeconds
         case transcriptTimestamps
+        case exportTimestamps
         case appliedGlossaryFingerprint
         case appliedArtifactRuleVersion
     }
@@ -188,6 +195,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             remoteSpeechModel: "",
             remoteSpeechTimeoutSeconds: 600,
             transcriptTimestamps: false,
+            exportTimestamps: false,
             appliedGlossaryFingerprint: nil,
             appliedArtifactRuleVersion: nil
         )
@@ -315,6 +323,11 @@ extension AppSettings {
         transcriptTimestamps =
             try container.decodeIfPresent(Bool.self, forKey: .transcriptTimestamps)
             ?? fallback.transcriptTimestamps
+        // Added with the export option. Absent means an export carries the words alone, which is
+        // what Copy Transcript did before the choice existed.
+        exportTimestamps =
+            try container.decodeIfPresent(Bool.self, forKey: .exportTimestamps)
+            ?? fallback.exportTimestamps
         // Also added after the first release. Absent means the library has never been repaired
         // against a recorded glossary, which is the honest reading and makes the next launch do
         // the work once.

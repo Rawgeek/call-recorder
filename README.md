@@ -29,7 +29,7 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
   the call's `Screenshots` folder on a timer set in Settings (five seconds by default), at Full
   HD unless another size is chosen. Each frame is a file of its own, so a crash costs one photo
   rather than the recording. The switch beside Quit in the menu-bar panel turns them on during a
-  call without opening Settings.
+  call without changing the default for future calls.
 - The microphone is chosen by name, or set to follow whichever input macOS is set to use. A call
   that finishes gives its audio back, unless Settings > General says to keep it.
 - One-sided-call detection warns when the other side of the conversation was never captured.
@@ -60,6 +60,8 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
   loops instead of speaking is read again through a narrower window and dropped if it loops again.
 - Output is cleaned for reading: no timestamps, no `[music]`-style annotations, one line per
   spoken turn.
+- Copy Transcript can add the start time of every turn. The option in Settings > Models > Reading
+  is off by default, and it also works for calls written before the option existed.
 - The same sentence is written once. A chunk seam or a room echo that put the same words into a
   transcript twice is removed, and the copy that stays is the one said first.
 - Each call produces a Markdown transcript in the recordings folder, named by date and time.
@@ -121,7 +123,7 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
 
 ### From a release
 
-1. Download `CallRecorder-0.1.45.zip` from the
+1. Download `CallRecorder-0.1.46.zip` from the
    [latest release](https://github.com/Rawgeek/call-recorder/releases/latest) and unzip it.
 2. Move `Call Recorder.app` to `/Applications`.
 3. First launch only: right-click the app and choose **Open**. The build is signed locally, not

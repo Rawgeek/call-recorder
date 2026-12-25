@@ -352,7 +352,8 @@ public enum TranscriptRenderer {
     public static func markdown(
         transcript: SpeechTranscript,
         participants: [Participant],
-        timestamps: Bool = false
+        timestamps: Bool = false,
+        foldsSpeakerTurns: Bool = true
     ) -> String {
         let hasDiarization = transcript.segments.contains { $0.speakerIndex != nil }
         var paragraphs: [String] = []
@@ -375,7 +376,7 @@ public enum TranscriptRenderer {
                 speakerTag = ""
             }
 
-            if !speakerTag.isEmpty,
+            if foldsSpeakerTurns, !speakerTag.isEmpty,
                 let currentSpeaker = openSpeaker,
                 speakerTag == currentSpeaker,
                 let previous = paragraphs.last,

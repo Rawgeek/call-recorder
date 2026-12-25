@@ -85,6 +85,30 @@ public struct ParticipantID: Codable, Hashable, Sendable {
     public init(rawValue: UUID) {
         self.rawValue = rawValue
     }
+
+    /// Reads the identifier as the app writes it, or as a plain UUID string.
+    ///
+    /// The encoded shape is an object holding a raw value, which is what a transcript written by
+    /// this app has always carried. A transcript assembled by hand, or by a tool that read the
+    /// identifier as text and wrote it back as text, carries the bare UUID. Swift's synthesized
+    /// decoder refused the second shape, and one such segment made the whole transcript unreadable:
+    /// the Review Speakers window then sat on "Loading this call's timeline…" and every sample on
+    /// "Loading samples…" with no error on screen. A UUID is a UUID in either shape, so both are
+    /// accepted here and the keyed shape is still what gets written.
+    public init(from decoder: any Decoder) throws {
+        if let container = try? decoder.singleValueContainer(),
+            let uuid = try? container.decode(UUID.self)
+        {
+            self.rawValue = uuid
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.rawValue = try container.decode(UUID.self, forKey: .rawValue)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case rawValue
+    }
 }
 
 public struct GlossaryTermID: Codable, Hashable, Sendable {

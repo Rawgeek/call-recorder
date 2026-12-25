@@ -17,6 +17,11 @@ final class AudioLevelMeter: @unchecked Sendable {
     private var firstMeasuredAt: Date?
     private var lastSpeechAt: Date?
     private var measuredBuffers = 0
+    /// Whether any sample at all has been non-zero since the last reset.
+    ///
+    /// The popover's monitor needs the difference between a quiet room and a tap that is not
+    /// receiving audio: a room always delivers a floor of noise, and exact zeroes do not.
+    private var heardAnything = false
     private var loudestDecibels = -Double.infinity
     private var latestDecibels: Double?
     private var latestBufferAt: Date?
@@ -29,6 +34,7 @@ final class AudioLevelMeter: @unchecked Sendable {
         lastSpeechAt = nil
         firstMeasuredAt = nil
         measuredBuffers = 0
+        heardAnything = false
         loudestDecibels = -.infinity
         latestDecibels = nil
         latestBufferAt = nil
@@ -50,6 +56,7 @@ final class AudioLevelMeter: @unchecked Sendable {
         defer { lock.unlock() }
         if firstMeasuredAt == nil { firstMeasuredAt = date }
         measuredBuffers += 1
+        if peak > 0 { heardAnything = true }
         let decibels = AudioLevels.decibels(peak: peak)
         if decibels > loudestDecibels { loudestDecibels = decibels }
         if AudioLevels.isSpeech(peak: peak) { lastSpeechAt = date }
@@ -94,21 +101,37 @@ final class AudioLevelMeter: @unchecked Sendable {
         return loudestDecibels
     }
 
-    /// The loudest sample in one buffer, or nil when the buffer is not 32-bit float PCM.
+    /// Whether this meter has read a single non-zero sample since the last reset.
     ///
-    /// This runs on the audio thread, so it looks at every fourth sample: a peak is not improved by
-    /// reading all of them, and four samples at 48 kHz is 0.08 ms of audio.
+    /// False after minutes of a capture is not a quiet room: it is a track that is not receiving
+    /// audio at all. The popover reads this to say so while the recording is still running.
+    var hasHeardSound: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return heardAnything
+    }
+
+    /// The loudest sample in Float32 or packed signed 24-bit PCM.
+    ///
+    /// Scan every sample. A fixed stride through interleaved audio can skip an entire channel.
     private static func peak(of sampleBuffer: CMSampleBuffer) -> Float? {
         guard
             let description = CMSampleBufferGetFormatDescription(sampleBuffer),
             let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description),
-            stream.pointee.mFormatID == kAudioFormatLinearPCM,
-            stream.pointee.mBitsPerChannel == 32,
-            stream.pointee.mFormatFlags & kAudioFormatFlagIsFloat != 0
+            stream.pointee.mFormatID == kAudioFormatLinearPCM
         else { return nil }
 
-        // The list is asked for its size first, because the buffers inside it are one per channel
-        // and a struct with room for one is not room for two.
+        let format = stream.pointee
+        let flags = format.mFormatFlags
+        guard flags & kAudioFormatFlagIsBigEndian == 0 else { return nil }
+        let float32 = format.mBitsPerChannel == 32 && flags & kAudioFormatFlagIsFloat != 0
+        let packed24 = format.mBitsPerChannel == 24
+            && flags & kAudioFormatFlagIsFloat == 0
+            && flags & kAudioFormatFlagIsSignedInteger != 0
+            && flags & kAudioFormatFlagIsPacked != 0
+        guard float32 || packed24 else { return nil }
+
+        // Planar audio needs room for a separate buffer per channel.
         var needed = 0
         guard
             CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
@@ -143,19 +166,31 @@ final class AudioLevelMeter: @unchecked Sendable {
             ) == noErr
         else { return nil }
 
+        defer { withExtendedLifetime(blockBuffer) {} }
         var peak: Float = 0
         for buffer in UnsafeMutableAudioBufferListPointer(
             raw.assumingMemoryBound(to: AudioBufferList.self)
         ) {
             guard let data = buffer.mData else { continue }
+            if packed24 {
+                let bytes = data.assumingMemoryBound(to: UInt8.self)
+                let count = Int(buffer.mDataByteSize) / 3
+                for index in 0..<count {
+                    let offset = index * 3
+                    // Align the sign bit with Int32's. Three byte loads also work unaligned
+                    // and never read beyond the final sample.
+                    let high = Int32(bytes[offset + 2]) << 24
+                    let middle = Int32(bytes[offset + 1]) << 16
+                    let low = Int32(bytes[offset]) << 8
+                    peak = max(peak, abs(Float(high | middle | low)) / 2_147_483_648)
+                }
+                continue
+            }
             let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-            guard count > 0 else { continue }
             let samples = data.assumingMemoryBound(to: Float.self)
-            var index = 0
-            while index < count {
+            for index in 0..<count {
                 let value = abs(samples[index])
                 if value > peak { peak = value }
-                index += 4
             }
         }
         return peak

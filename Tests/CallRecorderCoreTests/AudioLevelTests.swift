@@ -21,14 +21,27 @@ struct AudioLevelTests {
         float: Bool = true,
         bitsPerChannel: UInt32 = 32
     ) throws -> CMSampleBuffer {
+        return try makeBuffer(
+            bytes: float ? samples.withUnsafeBytes { Array($0) } : Array(repeating: 0, count: samples.count * 2),
+            flags: kAudioFormatFlagIsPacked | (float ? kAudioFormatFlagIsFloat : 0),
+            bitsPerChannel: bitsPerChannel
+        )
+    }
+
+    private func makeBuffer(
+        bytes: [UInt8],
+        flags: AudioFormatFlags,
+        bitsPerChannel: UInt32,
+        channels: UInt32 = 1
+    ) throws -> CMSampleBuffer {
         var description = AudioStreamBasicDescription(
             mSampleRate: 48_000,
             mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsPacked | (float ? kAudioFormatFlagIsFloat : 0),
-            mBytesPerPacket: float ? 4 : 2,
+            mFormatFlags: flags,
+            mBytesPerPacket: channels * (bitsPerChannel / 8),
             mFramesPerPacket: 1,
-            mBytesPerFrame: float ? 4 : 2,
-            mChannelsPerFrame: 1,
+            mBytesPerFrame: channels * (bitsPerChannel / 8),
+            mChannelsPerFrame: channels,
             mBitsPerChannel: bitsPerChannel,
             mReserved: 0
         )
@@ -46,7 +59,7 @@ struct AudioLevelTests {
             ) == noErr
         )
         let bytesPerFrame = Int(description.mBytesPerFrame)
-        let byteCount = samples.count * bytesPerFrame
+        let byteCount = bytes.count
         var block: CMBlockBuffer?
         let blockStatus = CMBlockBufferCreateWithMemoryBlock(
                 allocator: kCFAllocatorDefault,
@@ -72,11 +85,9 @@ struct AudioLevelTests {
                 dataPointerOut: &dataPointer
             )
         #expect(pointerStatus == noErr, "CMBlockBufferGetDataPointer status \(pointerStatus) length \(totalLength)")
-        if float {
-            let destination = try #require(dataPointer)
-            _ = samples.withUnsafeBytes { source in
-                memcpy(destination, source.baseAddress, source.count)
-            }
+        let destination = try #require(dataPointer)
+        _ = bytes.withUnsafeBytes { source in
+            memcpy(destination, source.baseAddress, source.count)
         }
         var timing = CMSampleTimingInfo(
             duration: CMTime(value: 1, timescale: 48_000),
@@ -90,7 +101,7 @@ struct AudioLevelTests {
                 allocator: kCFAllocatorDefault,
                 dataBuffer: blockBuffer,
                 formatDescription: try #require(format),
-                sampleCount: samples.count,
+                sampleCount: byteCount / bytesPerFrame,
                 sampleTimingEntryCount: 1,
                 sampleTimingArray: &timing,
                 sampleSizeEntryCount: 1,
@@ -143,6 +154,57 @@ struct AudioLevelTests {
 
         // Then: nothing was measured, so nothing is claimed.
         #expect(meter.silentSeconds() == nil)
+    }
+
+    @Test("Interleaved stereo with signal only on the right registers as speech")
+    func rightChannelOnly() throws {
+        let floats: [Float] = [0, 0.5, 0, -0.5]
+        let buffers = [
+            try makeBuffer(
+                bytes: floats.withUnsafeBytes { Array($0) },
+                flags: kAudioFormatFlagIsPacked | kAudioFormatFlagIsFloat,
+                bitsPerChannel: 32,
+                channels: 2
+            ),
+            try makeBuffer(
+                bytes: [0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0xC0],
+                flags: kAudioFormatFlagIsPacked | kAudioFormatFlagIsSignedInteger,
+                bitsPerChannel: 24,
+                channels: 2
+            ),
+        ]
+        let now = Date()
+        for buffer in buffers {
+            let meter = AudioLevelMeter()
+            meter.observe(peak: 0, at: now.addingTimeInterval(-10))
+            meter.observe(buffer, at: now)
+            #expect(meter.hasHeardSound)
+            #expect(meter.currentDecibels(now: now) == AudioLevels.decibels(peak: 0.5))
+            #expect(meter.silentSeconds(at: now) == 0)
+        }
+    }
+
+    @Test("packed 24-bit microphone samples distinguish silence and signed levels")
+    func measuresPackedMicrophone() throws {
+        func sample(_ bytes: [UInt8]) throws -> CMSampleBuffer {
+            try makeBuffer(
+                bytes: bytes,
+                flags: kAudioFormatFlagIsPacked | kAudioFormatFlagIsSignedInteger,
+                bitsPerChannel: 24
+            )
+        }
+        let meter = AudioLevelMeter()
+        let now = Date()
+        meter.observe(try sample([0, 0, 0]), at: now)
+        #expect(meter.currentDecibels(now: now) == -.infinity)
+        #expect(!meter.hasHeardSound)
+        // Little-endian samples at half scale in each direction and full negative scale.
+        for highByte: UInt8 in [0x40, 0xC0, 0x80] {
+            meter.observe(try sample([0, 0, highByte]), at: now)
+            let expected: Float = highByte == 0x80 ? 1 : 0.5
+            #expect(meter.currentDecibels(now: now) == AudioLevels.decibels(peak: expected))
+            #expect(meter.hasHeardSound)
+        }
     }
 
     @Test("a tone counts as speech and holds the silence clock at zero")
@@ -243,6 +305,24 @@ struct AudioLevelTests {
         #expect(meter.currentDecibels(now: start) != nil)
         #expect(AudioLevels.isSpeech(peak: 0.25))
         #expect(meter.loudest > -20)
+    }
+
+    @Test("a meter fed exact zeroes has heard nothing, and one that heard a tone has")
+    func theMeterSaysWhetherAnythingArrived() throws {
+        // Given: the two shapes a track can have, and the distinction the popover draws between
+        // them. A room always has a floor of noise; a tap bound to the wrong route delivers zeroes.
+        let silent = AudioLevelMeter()
+        silent.observe(try buffer(Array(repeating: 0, count: 4_800)))
+        #expect(!silent.hasHeardSound)
+
+        let tone = AudioLevelMeter()
+        tone.observe(peak: 0.05)
+        #expect(tone.hasHeardSound)
+
+        // And the reset that starts the next segment clears the answer, so a segment that has
+        // heard nothing is not judged by the one before it.
+        tone.reset()
+        #expect(!tone.hasHeardSound)
     }
 
     // MARK: - The bar

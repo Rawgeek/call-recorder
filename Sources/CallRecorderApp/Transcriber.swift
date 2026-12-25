@@ -137,11 +137,25 @@ struct Transcriber: Sendable {
         var readers: [String] = []
         if hasSystem || hasMicrophone {
             let system = try hasSystem
-                ? await readTrack(audio: systemURL, hotwords: hotwords, cancellation: cancellation)
+                ? await readTrackIfUsable(
+                    audio: systemURL, hotwords: hotwords, cancellation: cancellation)
                 : nil
             let microphone = try hasMicrophone
-                ? await readTrack(audio: microphoneURL, hotwords: hotwords, cancellation: cancellation)
+                ? await readTrackIfUsable(
+                    audio: microphoneURL, hotwords: hotwords, cancellation: cancellation)
                 : nil
+            // A silent track can produce a loop. Keep the other track if it contains speech.
+            let systemHasWords = system?.segments.isEmpty == false
+            let microphoneHasWords = microphone?.segments.isEmpty == false
+            let systemWasRefused = hasSystem && system == nil
+            let microphoneWasRefused = hasMicrophone && microphone == nil
+            guard
+                !(systemWasRefused || microphoneWasRefused)
+                    || systemHasWords
+                    || microphoneHasWords
+            else {
+                throw TranscriberError.repetitiveTranscript
+            }
             readers = Self.readers(system: system, microphone: microphone)
             transcript = SourceTranscriptMerger.merge(
                 microphone: microphone,
@@ -330,6 +344,35 @@ struct Transcriber: Sendable {
             throw TranscriberError.repetitiveTranscript
         }
         return transcript
+    }
+
+    /// Reads one track, answering nil when its reading is a loop rather than speech.
+    ///
+    /// A call has two tracks and either can be the one that is unusable. The common case is the
+    /// microphone: a person who listens rather than speaks leaves the reader with silence, and a
+    /// reader that loses silence sometimes answers with a loop. That is a reason to leave the
+    /// track out, not to refuse the call, so the caller keeps whichever side did answer. A call
+    /// with no readable track is still refused by the caller.
+    private func readTrackIfUsable(
+        audio: URL,
+        hotwords: [String],
+        cancellation: ProcessCancellation?
+    ) async throws -> SpeechTranscript? {
+        do {
+            return try await readTrack(
+                audio: audio,
+                hotwords: hotwords,
+                cancellation: cancellation
+            )
+        } catch TranscriberError.repetitiveTranscript {
+            Logger(subsystem: "local.callrecorder.app", category: "transcription")
+                .notice(
+                    """
+                    left out \(audio.lastPathComponent, privacy: .public): its reading repeated itself
+                    """
+                )
+            return nil
+        }
     }
 }
 

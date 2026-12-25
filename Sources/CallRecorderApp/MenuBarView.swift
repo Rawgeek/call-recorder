@@ -24,6 +24,7 @@ struct MenuBarView: View {
             transport
             outcome
             decision
+            AudioMonitorSection(model: model)
             recent
             CRDivider()
             footer
@@ -696,31 +697,28 @@ struct MenuBarView: View {
                     .accessibilityLabel("Screenshots are not being saved: \(failure)")
             }
             // The switch a call needs in a hurry. It applies to the recording that is running and
-            // stays the default for the next one, so the popover can turn pictures on without a
-            // trip through Settings.
-            Toggle("Screenshots", isOn: $model.settings.screenshotsEnabled)
+            // leaves the saved preference for future calls unchanged.
+            Toggle("Screenshots", isOn: $model.screenshotsCaptureEnabled)
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .font(CR.Font.caption)
                 .fixedSize()
                 .lineLimit(1)
                 .help(
-                    model.settings.screenshotsEnabled
-                        ? "Screen screenshots are on: "
+                    model.screenshotsCaptureEnabled
+                        ? "Screenshots are on: "
                             + model.settings.screenshotInterval.title.lowercased() + ", "
                             + model.settings.screenshotResolution.title + "."
-                        : model.screenRecordingGranted
-                            ? "Capture screenshots during calls. Settings chooses how often and at what size."
-                            : "Screenshots need Screen Recording permission. Open System Settings "
-                                + "from the card above before a call."
+                        : model.canToggleScreenshotsForCall
+                            ? "Turn screenshots on for this call. Settings chooses how often and at "
+                                + "what size."
+                            : model.screenRecordingGranted
+                                ? "Screenshots can be turned on while a call is being recorded."
+                                : "Screenshots need Screen Recording permission. Open System Settings "
+                                    + "from the card above before a call."
                 )
                 .accessibilityLabel("Capture screenshots")
-                .disabled(
-                    ScreenshotPreferenceControl.isDisabled(
-                        enabled: model.settings.screenshotsEnabled,
-                        permissionGranted: model.screenRecordingGranted
-                    )
-                )
+                .disabled(!model.canToggleScreenshotsForCall)
             // The footer's first icon is drawn on the popover's gutter, so the last one is too.
             CRIconButton(
                 icon: "power",
@@ -1097,5 +1095,190 @@ struct RecentCallRow: View {
         case .metadata, .ready, .failed: true
         case .recording, .transcribing, .indexing: false
         }
+    }
+}
+
+/// What the microphone and the system track are delivering, drawn above the recent list.
+///
+/// The system row is the reason this exists. Its failure is silent: a tap bound to a Bluetooth
+/// route that is already in call mode delivers exact zeroes, ScreenCaptureKit reports no error,
+/// and the app records the silence.
+///
+/// A moving bar alone cannot tell that from a quiet room, so the row says which it is, and the
+/// difference is measured rather than guessed: a room always has a floor of noise, and zeroes are
+/// not a quiet room.
+private struct AudioMonitorSection: View {
+    let model: AppModel
+
+    /// The level each bar draws, held between samples so it falls rather than flickers.
+    @State private var microphone = AudioLevels.meterFloorDecibels
+    @State private var system = AudioLevels.meterFloorDecibels
+
+    /// How far a bar falls between two samples once the sound stops.
+    ///
+    /// The same number the Settings row uses: a bar at the top empties in about a second, so it
+    /// reads as the end of a word rather than a flicker.
+    private static let fallPerSample: Double = 1.5
+
+    // A silent track can cross the warning deadline without either bar changing height.
+    @State private var latestReading = AudioMonitor.Reading.idle
+
+    var body: some View {
+        let reading = latestReading
+        VStack(alignment: .leading, spacing: CR.Space.snug) {
+            CRSectionHeader("Audio") { control(reading) }
+            meterRow(
+                icon: "mic.fill",
+                title: "Microphone",
+                decibels: reading.microphoneDecibels,
+                shown: microphone,
+                track: "Microphone"
+            )
+            if reading.listening {
+                advice(AudioMonitor.microphoneAdvice(reading.microphone))
+            }
+            meterRow(
+                icon: "speaker.wave.2.fill",
+                title: "System audio",
+                decibels: reading.systemDecibels,
+                shown: system,
+                track: "System audio"
+            )
+            if let failure = model.audioMonitorTrackFailure {
+                // A track that stopped writing is not a quiet track, and a bar that went on moving
+                // would say the recording has audio nobody will hear later.
+                advice(("Recording stopped writing audio: " + failure, true))
+            } else if reading.listening {
+                advice(AudioMonitor.systemAdvice(reading.system))
+            } else if model.recorderState.phase == .recording {
+                // The header says a call is being recorded, and the capture has not delivered its
+                // first buffer yet: this is the second between the press and the first sample, and
+                // the row says that rather than claiming nothing is listening.
+                Text("Waiting for the capture to start.")
+                    .font(CR.Font.caption)
+                    .foregroundStyle(CR.Ink.readable)
+            } else {
+                Text(
+                    "Not listening. A check listens for twenty seconds and shows both levels, "
+                        + "so the system row can be proven before a call."
+                )
+                .font(CR.Font.caption)
+                .foregroundStyle(CR.Ink.readable)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { await watch() }
+        // A check nobody is looking at is a microphone left open, which is the rule the Settings
+        // row already follows. The popover closing is that moment on this surface.
+        .onDisappear { Task { await model.microphoneCheck.stop() } }
+    }
+
+    private func meterRow(
+        icon: String,
+        title: String,
+        decibels: Double?,
+        shown: Double,
+        track: String
+    ) -> some View {
+        HStack(spacing: CR.Space.inner) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(CR.Ink.mark)
+                .frame(width: 12, alignment: .leading)
+            Text(title)
+                .font(CR.Font.caption)
+                .foregroundStyle(CR.Ink.readable)
+                .frame(width: 88, alignment: .leading)
+            CRLevelBar(decibels: shown, width: 84, track: track)
+            Spacer(minLength: 0)
+            Text(reading(decibels))
+                .font(CR.Font.caption)
+                .monospacedDigit()
+                .foregroundStyle(CR.Ink.readable)
+                .frame(width: 44, alignment: .trailing)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// One sentence under a row, with the warning shape when it is one.
+    ///
+    /// The difference is carried by a symbol and the words, never by the colour alone.
+    private func advice(_ advice: (text: String, warning: Bool)) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: CR.Space.snug) {
+            if advice.warning {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(CR.Tone.failed.ink)
+            }
+            Text(advice.text)
+                .font(CR.Font.caption)
+                .foregroundStyle(
+                    advice.warning ? AnyShapeStyle(CR.Tone.failed.ink) : CR.Ink.readable
+                )
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 12 + CR.Space.inner)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The one control the monitor carries: a check before a call, and a stop while it runs.
+    @ViewBuilder
+    private func control(_ reading: AudioMonitor.Reading) -> some View {
+        if reading.listening, model.microphoneCheck.isRunning {
+            Button("Stop") { Task { await model.microphoneCheck.stop() } }
+                .buttonStyle(.plain)
+                .font(CR.Font.caption)
+                .foregroundStyle(CR.Ink.action)
+        } else if model.recorderState.phase == .idle {
+            Button("Check") { Task { await model.toggleMicrophoneCheck() } }
+                .buttonStyle(.plain)
+                .font(CR.Font.caption)
+                .foregroundStyle(CR.Ink.action)
+                .disabled(!model.canStartMicrophoneCheck || model.microphoneCheck.isBusy)
+        }
+    }
+
+    /// Samples both tracks while the section is on screen.
+    private func watch() async {
+        while !Task.isCancelled {
+            await sample()
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+    }
+
+    /// Takes one reading of each track and lets the bars fall back when sound stops.
+    private func sample() async {
+        let reading = model.audioMonitorReading
+        latestReading = reading
+        guard reading.listening else {
+            microphone = AudioLevels.meterFloorDecibels
+            system = AudioLevels.meterFloorDecibels
+            return
+        }
+        microphone = step(microphone, towards: reading.microphoneDecibels)
+        system = step(system, towards: reading.systemDecibels)
+    }
+
+    /// Up with the sound and down on its own, so a bar answers about now rather than about a word.
+    private func step(_ shown: Double, towards decibels: Double?) -> Double {
+        let target: Double
+        if let decibels, decibels.isFinite {
+            target = decibels
+        } else {
+            target = AudioLevels.meterFloorDecibels
+        }
+        return max(
+            max(target, AudioLevels.meterFloorDecibels),
+            shown - Self.fallPerSample
+        )
+    }
+
+    /// The number beside a bar, with a dash where the meter bottoms out.
+    private func reading(_ decibels: Double?) -> String {
+        guard let decibels, decibels.isFinite, decibels > AudioLevels.meterFloorDecibels else {
+            return "—"
+        }
+        return "\(Int(decibels.rounded())) dB"
     }
 }

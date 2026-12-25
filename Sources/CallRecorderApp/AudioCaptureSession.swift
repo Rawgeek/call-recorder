@@ -185,6 +185,25 @@ final class AudioCaptureSession {
     /// Whether a monitoring capture is running.
     var isMonitoring: Bool { activeMonitor != nil }
 
+    /// Whether a recording's capture is open right now.
+    ///
+    /// The recorder's phase says a call is being recorded; this says audio is actually arriving.
+    /// The two differ for the moment between the two, and in a layout render, where the phase is
+    /// replayed without a capture. The popover's monitor reads this so a state nobody measured
+    /// reads as unchecked instead of broken.
+    var isCapturing: Bool { activeCapture != nil }
+
+    /// Whether a track of the running capture has stopped writing, and why.
+    ///
+    /// A track that fails after it started is invisible to a level meter, because the stream keeps
+    /// delivering buffers while nothing reaches the file. The popover names it instead of drawing a
+    /// bar that answers for audio nobody will hear later.
+    var capturingTrackFailure: String? {
+        guard let activeCapture else { return nil }
+        return activeCapture.router.systemTrackFailure
+            ?? activeCapture.router.microphoneTrackFailure
+    }
+
     /// What the capture hears, read by the model while a recording runs.
     ///
     /// One meter for the session rather than one per segment: the segments are one recording, and a
@@ -197,6 +216,14 @@ final class AudioCaptureSession {
     /// answers "is the microphone hearing the person in front of it", which is the question the
     /// level row is there for.
     let microphoneLevels = AudioLevelMeter()
+
+    /// What the system track alone is delivering, read by the popover's audio monitor.
+    ///
+    /// The meter above answers "has the call gone quiet", which either side can answer, so a
+    /// microphone in a room with nobody talking holds it up and a system tap delivering nothing is
+    /// invisible in it. This one is fed by the system output only, which is what makes the
+    /// difference visible while the call is still running.
+    let systemLevels = AudioLevelMeter()
 
     static func availableMicrophones() -> [AudioInputDevice] {
         captureDevices().map {
@@ -440,7 +467,7 @@ final class AudioCaptureSession {
     /// A stream configured the way every capture this app makes is configured.
     ///
     /// A recording and the Settings check differ in what is behind the stream — two writers here,
-    /// one meter there — and in nothing else, which is the point: a check that set up its own
+    /// two meters there — and in nothing else, which is the point: a check that set up its own
     /// capture could hear something a recording does not, and the one thing the level row must not
     /// do is disagree with the recording it is a preview of.
     private static func audioStream(
@@ -500,6 +527,8 @@ final class AudioCaptureSession {
         // The level row reads this one, and a reading from the segment before the pause is not a
         // reading of this one.
         microphoneLevels.reset()
+        // The popover's system row reads this one, and the track it describes has not started.
+        systemLevels.reset()
 
         let content = try await Self.waitingForADisplay(
             look: { try await SCShareableContent.currentProcess },
@@ -513,7 +542,8 @@ final class AudioCaptureSession {
         let router = AudioCaptureRouter(
             paths: paths,
             levels: levels,
-            microphoneLevels: microphoneLevels
+            microphoneLevels: microphoneLevels,
+            systemLevels: systemLevels
         )
         try stream.addStreamOutput(
             router,
@@ -564,7 +594,7 @@ final class AudioCaptureSession {
         return try await activeCapture.router.finish(index: activeCapture.index)
     }
 
-    /// Starts a capture that only measures the microphone, for the Settings level check.
+    /// Measures microphone and system audio for the pre-call check.
     ///
     /// Nothing is written: no audio file, no database row, no call. It is the same stream a
     /// recording makes, with a meter where the writers would be, so what the row shows during a
@@ -581,6 +611,7 @@ final class AudioCaptureSession {
         }
         levels.reset()
         microphoneLevels.reset()
+        systemLevels.reset()
         let content = try await Self.waitingForADisplay(
             look: { try await SCShareableContent.currentProcess },
             hasDisplay: { !$0.displays.isEmpty }
@@ -591,8 +622,15 @@ final class AudioCaptureSession {
             allowsMissingMicrophone: false
         )
         guard microphonePlan.capturesMicrophone else { throw AudioCaptureError.noMicrophone }
-        let router = MicrophoneMeteringRouter(levels: microphoneLevels)
+        let router = MicrophoneMeteringRouter(
+            microphone: microphoneLevels,
+            system: systemLevels
+        )
         try stream.addStreamOutput(router, type: .microphone, sampleHandlerQueue: router.queue)
+        // The check draws both tracks now, so it asks the stream for the system audio as well. A
+        // check is the moment before a call, and "will the other side be captured" is exactly the
+        // question the popover's monitor exists to answer.
+        try stream.addStreamOutput(router, type: .audio, sampleHandlerQueue: router.systemQueue)
         try await stream.startCapture()
         activeMonitor = ActiveMonitor(stream: stream, router: router)
     }
@@ -727,17 +765,16 @@ private final class CaptureStopRace: @unchecked Sendable {
     }
 }
 
-/// The microphone track of a capture that has no writers, read for its level alone.
-///
-/// A stream needs somewhere to deliver what it captures or it is refused the output, and the
-/// Settings check wants the microphone measured and nothing else: no file, no database row, and
-/// nothing kept after the check ends.
+/// Measures both audio tracks without saving either one.
 private final class MicrophoneMeteringRouter: NSObject, SCStreamOutput, @unchecked Sendable {
-    let queue = DispatchQueue(label: "local.callrecorder.capture.monitor")
-    private let levels: AudioLevelMeter
+    let queue = DispatchQueue(label: "local.callrecorder.capture.monitor.microphone")
+    let systemQueue = DispatchQueue(label: "local.callrecorder.capture.monitor.system")
+    private let microphone: AudioLevelMeter
+    private let system: AudioLevelMeter
 
-    init(levels: AudioLevelMeter) {
-        self.levels = levels
+    init(microphone: AudioLevelMeter, system: AudioLevelMeter) {
+        self.microphone = microphone
+        self.system = system
     }
 
     func stream(
@@ -745,7 +782,15 @@ private final class MicrophoneMeteringRouter: NSObject, SCStreamOutput, @uncheck
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of outputType: SCStreamOutputType
     ) {
-        guard outputType == .microphone else { return }
-        levels.observe(sampleBuffer)
+        switch outputType {
+        case .microphone:
+            microphone.observe(sampleBuffer)
+        case .audio:
+            system.observe(sampleBuffer)
+        case .screen:
+            return
+        @unknown default:
+            return
+        }
     }
 }

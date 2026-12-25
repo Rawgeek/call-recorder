@@ -187,6 +187,99 @@ struct TranscriberTests {
         )
     }
 
+    @Test("a looping microphone keeps the system track")
+    func keepsSystemTrackWhenMicrophoneLoops() async throws {
+        let directory = try makeCallDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let looped = (0..<40).map { index in
+            TranscriptSegment(startMs: index * 1_000, endMs: index * 1_000 + 900, text: "с с с с")
+        }
+        let reader = FakeReader(answers: [
+            "system.m4a": [
+                TranscriptSegment(startMs: 0, endMs: 4_000, text: "Так, начинаем.")
+            ],
+            "microphone.m4a": looped,
+        ], reader: "Remote endpoint (large-v3)")
+
+        let transcript = try await Transcriber(engine: reader).transcribe(
+            callID: CallID(rawValue: UUID()),
+            audio: directory.appending(path: "call.m4a"),
+            modelID: "Qwen3-ASR 1.7B",
+            participants: [],
+            glossary: [],
+            directory: directory
+        )
+
+        #expect(transcript.model == "Remote endpoint (large-v3)")
+        #expect(transcript.text.contains("начинаем"))
+        #expect(!transcript.text.contains("с с с с"))
+        let document = try JSONDecoder().decode(
+            NormalizedTranscript.self,
+            from: Data(contentsOf: directory.appending(path: "transcript.json"))
+        )
+        #expect(document.model == transcript.model)
+        #expect(document.segments.allSatisfy { $0.source != .microphone })
+    }
+
+    @Test("a looping system track keeps the microphone")
+    func keepsMicrophoneWhenSystemLoops() async throws {
+        let directory = try makeCallDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let looped = (0..<40).map { index in
+            TranscriptSegment(startMs: index * 1_000, endMs: index * 1_000 + 900, text: "с с с с")
+        }
+        let reader = FakeReader(answers: [
+            "system.m4a": looped,
+            "microphone.m4a": [
+                TranscriptSegment(startMs: 0, endMs: 3_000, text: "Да, я на месте.")
+            ],
+        ])
+
+        let transcript = try await Transcriber(engine: reader).transcribe(
+            callID: CallID(rawValue: UUID()),
+            audio: directory.appending(path: "call.m4a"),
+            modelID: "Qwen3-ASR 1.7B",
+            participants: [],
+            glossary: [],
+            directory: directory
+        )
+
+        #expect(transcript.text.contains("на месте"))
+        #expect(!transcript.text.contains("с с с с"))
+        let document = try JSONDecoder().decode(
+            NormalizedTranscript.self,
+            from: Data(contentsOf: directory.appending(path: "transcript.json"))
+        )
+        #expect(document.segments.allSatisfy { $0.source == .microphone })
+    }
+
+    @Test("a loop on both sides is still refused")
+    func refusesWhenBothSidesLoop() async throws {
+        let directory = try makeCallDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let looped = (0..<40).map { index in
+            TranscriptSegment(startMs: index * 1_000, endMs: index * 1_000 + 900, text: "с с с с")
+        }
+        let reader = FakeReader(answers: [
+            "system.m4a": looped,
+            "microphone.m4a": looped,
+        ])
+
+        await #expect(throws: TranscriberError.self) {
+            try await Transcriber(engine: reader).transcribe(
+                callID: CallID(rawValue: UUID()),
+                audio: directory.appending(path: "call.m4a"),
+                modelID: "Qwen3-ASR 1.7B",
+                participants: [],
+                glossary: [],
+                directory: directory
+            )
+        }
+        #expect(
+            !FileManager.default.fileExists(atPath: directory.appending(path: "transcript.json").path)
+        )
+    }
+
     @Test("a failed reading writes nothing")
     func failedReadingWritesNothing() async throws {
         let directory = try makeCallDirectory()
