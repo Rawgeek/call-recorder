@@ -256,7 +256,9 @@ describe("indexCall", () => {
     }
 
     // When / Then
-    expect(indexCall(database, callId, failingEmbedder)).rejects.toBeInstanceOf(TestEmbeddingError)
+    await expect(indexCall(database, callId, failingEmbedder)).rejects.toBeInstanceOf(
+      TestEmbeddingError,
+    )
     const chunks = await database.execute("SELECT text FROM transcript_chunks WHERE call_id = ?", [
       callId,
     ])
