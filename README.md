@@ -1,7 +1,7 @@
 # Call Recorder
 
 A private, local-first call recorder for macOS. Call Recorder records both sides of a call,
-transcribes it on your Mac with Qwen3-ASR or with a speech endpoint you choose, labels who spoke,
+transcribes it on your Mac with GigaAM Multilingual v2 or with a speech endpoint you choose, labels who spoke,
 and keeps every transcript
 searchable by keyword and by meaning. Codex can search, read, and curate the library through a
 built-in MCP server.
@@ -49,9 +49,9 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
 
 **Transcription**
 
-- Qwen3-ASR 1.7B runs locally on MLX, in a Python environment the app keeps beside its models.
-  It reads Russian and English in one pass, including a call that mixes them, and names the
-  language it found; the language can also be named per call, or left automatic.
+- GigaAM Multilingual v2 (771M, FP16, MLX) runs locally on Apple Silicon in a Python environment
+  the app keeps beside its models. It reads Russian, English, and mixed Russian + English calls in
+  one pass; choose Automatic, Russian + English, or a single language in Settings > Models.
 - A second reader can send each 16 kHz mono track to an OpenAI-compatible
   /v1/audio/transcriptions endpoint. It is off unless you choose Remote endpoint in Settings,
   Models, Speech reader; the token is kept in the Keychain, a failed endpoint falls back to the
@@ -75,9 +75,9 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
 
 **Vocabulary**
 
-- A glossary holds product names, people, and the ways the transcriber mishears them. The names
-  on the call and the terms you use most are sent with the audio, and the saved text is corrected
-  afterwards with the same rules.
+- A glossary holds product names, people, and the ways the transcriber mishears them. Local
+  transcription applies those replacements after transcription; when Remote endpoint is selected,
+  participant names and the terms you use most are also sent as prompt hints.
 
 **Library and Codex**
 
@@ -112,8 +112,9 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
 
 - Apple silicon Mac running macOS 15 (Sequoia) or newer.
 - [Homebrew](https://brew.sh) package: `ffmpeg` (capture and conversion).
-- Python 3.10 or newer, which the app uses once to build the environment the transcription model
-  runs in. A Homebrew `python3` is the usual one: `brew install python3`.
+- Python 3.10 through 3.14, which the app uses once to build the environment the transcription
+  model runs in (Python 3.15 is not yet supported by the pinned MLX wheel). A Homebrew Python is
+  the usual one: `brew install python@3.14`.
 - Optional, for speaker labels: a local Python environment with `pyannote.audio`, `librosa` and
   transformers 5.18. The transcription model runs in the same environment when one is chosen.
 
@@ -130,10 +131,13 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
 4. Approve the macOS prompts: **Microphone** and **Screen & System Audio Recording**. The
    second permission is what records the other side of the call.
 5. Open the menu-bar icon and choose **Settings**:
-   - **Models**: set the speech runtime up, then download the transcription model (`Qwen3-ASR
-     1.7B`, 2.3 GB). The runtime is a Python environment the app keeps beside its models, about a
-     gigabyte, and both halves run locally. A call waits for whichever half is missing, and the
-     row says which one it is. Speech reader beside it can use a remote endpoint instead.
+   - **Models**: set the speech runtime up, then download the transcription model (`GigaAM
+     Multilingual v2`, 1.5 GiB). The runtime is a Python environment the app keeps beside its
+     models (`mlx`, `sentencepiece`, and `numpy`), and both halves run locally. A call waits for
+     whichever half is missing, and the row says which one it is. Speech reader beside it can use
+     a remote endpoint instead. When upgrading from a Qwen3-ASR build, download the new model and
+     optionally delete `~/Library/Application Support/CallRecorder/models/mlx-community/Qwen3-ASR-1.7B-8bit` to
+     reclaim disk space; historical transcript metadata stays intact.
    - **General**: choose the microphone or follow the system's own choice, the recordings folder
      (default `~/Desktop/Call Recordings`), whether recording starts when another app opens the
      microphone, whether a Mac with no audio input records the other side alone, whether the people
@@ -241,8 +245,8 @@ model, and example prompts are in [docs/mcp.md](docs/mcp.md).
 | --- | --- |
 | `~/Desktop/Call Recordings` | Transcripts (`<date-time>.md`) and a small metadata file per call. A call recorded with screenshots keeps them in its own `Screenshots` folder, named by their place on the recording's clock. The folder is configurable. |
 | `~/Library/Application Support/CallRecorder/calls.db` | The local library: calls, participants, glossary, transcripts, search index. |
-| `~/Library/Application Support/CallRecorder/models` | The downloaded transcription model (Qwen3-ASR) and the embedding model search uses. |
-| `~/Library/Application Support/CallRecorder/python` | The Python environment the transcription model runs in, built from the Mac's own Python and the two pinned packages. |
+| `~/Library/Application Support/CallRecorder/models` | The downloaded transcription model (GigaAM Multilingual v2) and the embedding model search uses. |
+| `~/Library/Application Support/CallRecorder/python` | The Python environment the transcription model runs in, built from the Mac's own Python and the pinned MLX packages. |
 | `~/Library/Application Support/CallRecorder/runtime` | The JavaScript runtime the search index and the MCP server run on, unpacked from the app once per version. |
 | `~/Library/Application Support/CallRecorder/Recently Deleted` | Working folders kept for 24 hours after a call is finished or discarded. |
 | `~/Library/Application Support/CallRecorder/Speaker Samples` | Short clips cut for speaker review, with the silence removed. Kept for a fortnight. |
@@ -267,7 +271,7 @@ model, and example prompts are in [docs/mcp.md](docs/mcp.md).
 
 ```
 microphone --------\
-                    >-- capture -- finalize (ffmpeg) --+-- 16 kHz mono -- Qwen3-ASR  -- clean
+                    >-- capture -- finalize (ffmpeg) --+-- 16 kHz mono -- GigaAM v2  -- clean
 system audio ------ /                                  |   (MLX, in pieces)      |   glossary fix
                                                        |                          v
                                                        |                transcript + metadata
@@ -283,8 +287,8 @@ system audio ------ /                                  |   (MLX, in pieces)     
 
 - **Capture**: microphone and system audio are recorded as separate sources, then mixed into
   one `call.m4a` during finalization.
-- **Reading**: each track is converted to 16 kHz mono and read in pieces of fifteen seconds. A
-  piece that loops instead of speaking is read again through a narrower window; one that loops
+- **Reading**: each track is converted to 16 kHz mono and read in pieces split on quiet boundaries
+  (up to 20 seconds each). A piece that fails or loops is read again as both halves; one that loops
   twice is dropped and counted. A recording of silence answers with no words at all, which is how
   a call nobody spoke on is written no file.
 - **Diarization**: Nemotron 3 splits speech into voices and the pyannote.audio embedder measures

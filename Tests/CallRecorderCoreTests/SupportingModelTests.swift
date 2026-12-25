@@ -12,7 +12,7 @@ struct SupportingModelTests {
 
     /// The model every recording is read with.
     private static let transcriptionModel = SupportingModel.catalog.first {
-        $0.id == SupportingModel.qwen3ASRID
+        $0.id == SupportingModel.speechModelID
     }!
 
     @Test func theEmbeddingModelIsPinnedFileByFile() {
@@ -24,7 +24,7 @@ struct SupportingModelTests {
         // quietly point these tests at a different model.
         #expect(
             models.map(\.id) == [
-                SupportingModel.qwen3ASRID,
+                SupportingModel.speechModelID,
                 SupportingModel.embeddingGemmaID,
             ]
         )
@@ -42,18 +42,17 @@ struct SupportingModelTests {
         // Given / When
         let model = Self.transcriptionModel
 
-        // Then it is the eight-bit copy of the model, every file pinned to a hash this build
+        // Then it is GigaAM Multilingual v2 for MLX, every file pinned to a hash this build
         // checked against the host's own bytes, and the folder the script loads it from is the
         // folder the download writes.
-        #expect(model.repository == "mlx-community/Qwen3-ASR-1.7B-8bit")
+        #expect(model.repository == "aystream/GigaAM-Multilingual-v2-mlx")
         #expect(model.installPath == "models")
         #expect(model.revision.count == 40)
-        #expect(model.files.map(\.path).contains("model.safetensors"))
-        #expect(model.files.map(\.path).contains("config.json"))
+        #expect(model.versionLabel == "771M, FP16, MLX")
+        #expect(model.files.map(\.path) == ["config.json", "tokenizer.model", "weights.safetensors"])
         #expect(model.files.allSatisfy { $0.sha256.count == 64 && $0.bytes > 0 })
-        // Two and a half gigabytes of weights, and the files a tokenizer reads beside them.
-        #expect(model.totalBytes > 2_000_000_000)
-        #expect(model.totalBytes < 3_000_000_000)
+        // About 1.5 GiB of FP16/FP32 weights plus tokenizer and config.
+        #expect(model.totalBytes == 1_559_435_376)
     }
 
     @Test func aFileIsFetchedFromThePinnedRevision() {

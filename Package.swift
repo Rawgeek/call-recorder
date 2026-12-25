@@ -28,7 +28,7 @@ let package = Package(
             dependencies: [
                 "CallRecorderCore",
             ],
-            resources: [.copy("diarize.py"), .copy("qwen_asr.py")]
+            resources: [.copy("diarize.py"), .copy("gigaam_asr.py"), .copy("gigaam_mlx")]
         ),
         .testTarget(
             name: "CallRecorderCoreTests",
