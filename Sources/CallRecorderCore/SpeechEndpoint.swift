@@ -328,11 +328,7 @@ public enum RemoteSpeechRequest {
         if code.count == 2, code != "au", code != "nn" {
             fields.append(("language", code))
         }
-        let prompt =
-            hotwords
-            .map { $0.replacingOccurrences(of: ",", with: " ") }
-            .joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = PromptBuilder.remotePrompt(from: hotwords)
         if !prompt.isEmpty { fields.append(("prompt", prompt)) }
         return try request(
             configuration: configuration,

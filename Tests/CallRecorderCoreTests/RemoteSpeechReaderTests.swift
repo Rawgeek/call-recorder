@@ -259,8 +259,24 @@ struct RemoteSpeechRequestTests {
         #expect(text.contains("verbose_json"))
         #expect(text.contains(#"name="language""#))
         #expect(text.contains(#"name="prompt""#))
-        #expect(text.contains("Floship warehouse"))
+        #expect(text.contains("Floship, warehouse."))
         #expect(text.hasSuffix("--BOUNDARY--\r\n"))
+    }
+
+    @Test("the remote prompt cleans punctuation, deduplicates, and honors the shared character cap")
+    func formatsAndCapsRemotePrompt() throws {
+        let longHints = (0..<60).map { "DomainTermNumber\($0)" }
+        let prompt = PromptBuilder.remotePrompt(
+            from: ["  Alice,  Smith ", "alice smith", "X", "  ", "Globex\nCorp"] + longHints
+        )
+
+        #expect(prompt.hasPrefix("Alice Smith, Globex Corp, "))
+        #expect(prompt.hasSuffix("."))
+        #expect(prompt.count <= PromptBuilder.remotePromptMaximumCharacters)
+        #expect(!prompt.contains(", X,"))
+        let entries = prompt.dropLast().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(entries.count <= PromptBuilder.hotwordLimit)
+        #expect(entries.count == Set(entries.map { $0.lowercased() }).count)
     }
 
     @Test("no token means no Authorization header, and auto means no language field")

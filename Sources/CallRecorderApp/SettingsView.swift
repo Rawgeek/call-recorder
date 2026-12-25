@@ -1510,7 +1510,8 @@ struct VocabularySettingsView: View {
         return PromptBuilder.promptTermIDs(
             participants: guaranteed,
             glossary: model.glossary,
-            usageCounts: model.glossaryUsage
+            usageCounts: model.glossaryUsage,
+            participantDirectory: model.participants
         )
     }
 
@@ -1535,9 +1536,11 @@ struct VocabularySettingsView: View {
                     if model.settings.speechReader == .remote {
                         Text(
                             "With a remote speech endpoint, Call Recorder sends your participants' "
-                                + "names first, then the terms you use most, up to 60 words with "
-                                + "the audio. All saved terms and aliases are also applied after "
-                                + "transcription."
+                                + "names first, then the terms you use most, up to "
+                                + "\(PromptBuilder.hotwordLimit) hints within the "
+                                + "\(PromptBuilder.remotePromptMaximumCharacters)-character prompt "
+                                + "budget. Absent people are omitted from the prompt. All saved "
+                                + "terms and aliases are still applied after transcription."
                         )
                         .font(CR.Font.caption)
                         .foregroundStyle(CR.Ink.readable)
@@ -1546,7 +1549,7 @@ struct VocabularySettingsView: View {
                         HStack(spacing: CR.Space.inner) {
                             CRStatusChip(
                                 tone: promptTermIDs.isEmpty ? .muted : .ready,
-                                text: "\(promptTermIDs.count) of \(model.glossary.count) sent with the audio"
+                                text: "\(promptTermIDs.count) of \(model.glossary.count) fit the remote prompt preview"
                             )
                             Toggle("Show only these terms", isOn: $showingOnlyPromptTerms)
                                 .toggleStyle(.checkbox)
@@ -1559,9 +1562,9 @@ struct VocabularySettingsView: View {
                         // number and a wrong one: a busy call carries more names and therefore
                         // fewer terms.
                         Text(
-                            "Counted with your own name first. A call with more people carries "
-                                + "more names, so fewer terms fit. Ranked by how often each term "
-                                + "already appears in your transcripts."
+                            "Previewed with your own name first. Actual calls can include "
+                                + "additional attendees, leaving room for fewer terms. Ranked by "
+                                + "how often each term appears in your transcripts."
                         )
                         .font(CR.Font.caption)
                         .foregroundStyle(CR.Ink.readable)
@@ -1646,17 +1649,18 @@ struct VocabularySettingsView: View {
                                     Image(systemName: "checkmark.circle.fill")
                                         .font(.system(size: 11))
                                         .foregroundStyle(CR.Tone.ready.ink)
-                                        .help("This term is sent to the remote transcriber.")
+                                        .help("Included in the remote prompt preview.")
                                         .accessibilityLabel(
-                                            "\(term.preferred) is sent to the remote transcriber"
+                                            "\(term.preferred) fits the remote prompt preview"
                                         )
                                 } else {
                                     Image(systemName: "clock")
                                         .font(.system(size: 11))
                                         .foregroundStyle(CR.Ink.readable)
                                         .help(
-                                            "Saved, but past the remote prompt word limit. It is "
-                                                + "still applied after transcription."
+                                            "Saved, but omitted from the remote prompt preview "
+                                                + "(past the prompt budget or for another attendee). "
+                                                + "Still applied after transcription."
                                         )
                                         .accessibilityLabel(
                                             "\(term.preferred) is applied after transcription"

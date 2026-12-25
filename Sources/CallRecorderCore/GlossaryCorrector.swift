@@ -139,11 +139,29 @@ public enum GlossaryCorrector {
         }
 
         /// The ranges of the text that already read the way the user saved them.
-        private func settledRanges(in text: String) -> [NSRange] {
+        func settledRanges(in text: String) -> [NSRange] {
             guard let settledExpression else { return [] }
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
             return settledExpression.matches(in: text, options: [], range: range).map(\.range)
         }
+    }
+
+    /// Returns the glossary terms whose preferred spelling appears on word boundaries in `text`,
+    /// preserving the order of `terms`. Used to record only call-relevant glossary metadata.
+    public static func matchedTerms(in text: String, terms: [GlossaryTerm]) -> [GlossaryTerm] {
+        guard !text.isEmpty, !terms.isEmpty else { return [] }
+        let preferreds = preferredSpellings(from: terms)
+        guard let settledExpression = expression(
+            for: preferreds.map { NSRegularExpression.escapedPattern(for: $0) }
+        ) else { return [] }
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        var matchedFolded = Set<String>()
+        for match in settledExpression.matches(in: text, options: [], range: fullRange) {
+            guard let range = Range(match.range, in: text) else { continue }
+            matchedFolded.insert(folded(String(text[range])))
+        }
+        guard !matchedFolded.isEmpty else { return [] }
+        return terms.filter { matchedFolded.contains(folded($0.preferred)) }
     }
 
     /// Prepares a glossary for repeated use.
@@ -251,9 +269,7 @@ public enum GlossaryCorrector {
     }
 
     private static func folded(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .split(whereSeparator: { $0.isWhitespace })
-            .joined(separator: " ")
+        GlossarySanitizer.folded(value)
     }
 }
 
@@ -312,27 +328,52 @@ extension GlossaryCorrector {
     ///   where the call is talking about the world that name belongs to.
     /// - **Rarity.** The invented spelling may not appear more than four times in the call, and it
     ///   may not be resolvable to two different terms.
+    /// Rewrites the spellings the model invented for terms the user declared, using sound and
+    /// context. Pass `protectedTerms` when the full glossary is larger than `terms` so declared
+    /// multiword phrases outside `terms` (such as an absent colleague's full name) stay protected.
     public static func applyingSuggestedAliases(
         _ text: String,
-        terms: [GlossaryTerm]
+        terms: [GlossaryTerm],
+        protectedTerms: [GlossaryTerm]? = nil
     ) -> (text: String, suggestions: [Suggestion]) {
-        let found = suggestedAliases(in: text, terms: terms)
+        let found = suggestedAliases(in: text, terms: terms, protectedTerms: protectedTerms)
         guard !found.isEmpty else { return (text, []) }
+        let protectionMatcher = matcher(for: protectedTerms ?? terms)
         var corrected = text
         // Longest first, so a longer invented phrase is replaced before a shorter one that starts
-        // the same way can cut into it.
+        // the same way can cut into it. Settled preferred-spelling spans stay protected during
+        // replacement so a standalone hit never rewrites inside a declared multiword name.
         for suggestion in found.sorted(by: { $0.found.count > $1.found.count }) {
-            corrected = replacing(suggestion.found, with: suggestion.preferred, in: corrected)
+            corrected = replacing(
+                suggestion.found,
+                with: suggestion.preferred,
+                in: corrected,
+                protectedBy: protectionMatcher
+            ).text
         }
         return (corrected, found)
     }
 
     /// The suggestions alone, for a caller that reports them rather than rewriting the text.
-    public static func suggestedAliases(in text: String, terms: [GlossaryTerm]) -> [Suggestion] {
+    public static func suggestedAliases(
+        in text: String,
+        terms: [GlossaryTerm],
+        protectedTerms: [GlossaryTerm]? = nil
+    ) -> [Suggestion] {
         guard !text.isEmpty, !terms.isEmpty else { return [] }
         let matcher = matcher(for: terms)
+        let protectionMatcher = protectedTerms.map { self.matcher(for: $0) } ?? matcher
         var declared = Set<String>()
-        var keyed: [(preferred: String, latin: String, key: String)] = []
+        var keyed: [(preferred: String, raw: String, latin: String, key: String)] = []
+        for term in protectedTerms ?? terms {
+            let preferred = term.preferred.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !preferred.isEmpty else { continue }
+            for spelling in [preferred] + term.aliases {
+                let trimmed = spelling.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                declared.insert(folded(trimmed))
+            }
+        }
         for term in terms {
             let preferred = term.preferred.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !preferred.isEmpty else { continue }
@@ -340,8 +381,12 @@ extension GlossaryCorrector {
                 let trimmed = spelling.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
                 declared.insert(folded(trimmed))
-                if let key = phoneticKey(trimmed) {
-                    keyed.append((preferred, latinSpelling(trimmed), key))
+                // Skip multiword spellings as single-token fuzzy targets so two-word phrases like
+                // "Client ID" do not collapse into a single-word key and match ordinary tokens.
+                guard !trimmed.contains(where: \.isWhitespace) else { continue }
+                let latin = latinSpelling(trimmed)
+                if !latin.isEmpty, let key = phoneticKey(trimmed) {
+                    keyed.append((preferred, trimmed, latin, key))
                 }
             }
         }
@@ -370,29 +415,53 @@ extension GlossaryCorrector {
             // word is.
             let context = index > 0 ? lines[index - 1] + "\n" + line : line
             guard matcher.mentionsTerm(context) else { continue }
-            for word in words(in: line) {
+            let settled = protectionMatcher.settledRanges(in: line)
+            let lineRange = NSRange(line.startIndex..<line.endIndex, in: line)
+            for match in wordPattern.matches(in: line, options: [], range: lineRange) {
+                // Never treat a token sitting inside a declared preferred phrase as an unknown
+                // mishearing.
+                if isCovered(match.range, by: settled) { continue }
+                guard let tokenRange = Range(match.range, in: line) else { continue }
+                let word = String(line[tokenRange]).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
                 let foldedWord = folded(word)
-                guard !declared.contains(foldedWord) else { continue }
+                guard !foldedWord.isEmpty, !declared.contains(foldedWord) else { continue }
                 guard foldedWord.count >= suggestedAliasMinimumCharacters else { continue }
+                guard !commonStopWords.contains(foldedWord) else { continue }
                 guard let entry = appearances[foldedWord],
                     entry.count <= suggestedAliasMaximumOccurrences
                 else { continue }
-                // Two readings of "the same word": the letters nearly match, or the sounds match
-                // exactly. The letters catch "салют" for Salla and "Роза" for Rasa, where the
-                // decoder wrote a word of its own language that is spelled like the name. The
-                // sounds catch "биспер" for Whisper, where it wrote the letters its language uses
-                // for a w. Neither reading is allowed to be fuzzy on both axes at once, which is
-                // what keeps "работает" and "быстрее" out: each is one sound away from a term and
-                // nowhere near it by letters.
                 let letters = latinSpelling(word)
+                guard !letters.isEmpty, let wordInitial = initialSoundClass(letters) else { continue }
+                let wordKey = phoneticKey(word)
+                let originalLength = foldedWord.replacingOccurrences(of: "-", with: "").count
                 var letterMatches: [(preferred: String, distance: Int)] = []
                 var soundMatches: [String] = []
                 for candidate in keyed {
+                    guard initialSoundClass(candidate.latin) == wordInitial else { continue }
+                    let crossScript = isCrossScript(word, candidate.raw)
+                    if !crossScript,
+                        isRegularEnglishPlural(word: letters, of: candidate.latin) {
+                        continue
+                    }
                     let distance = phoneticDistance(letters, candidate.latin)
-                    if distance <= letterAllowance(letters, candidate.latin) {
+                    if isLetterMatch(
+                        letters: letters,
+                        candidateLatin: candidate.latin,
+                        wordKey: wordKey,
+                        candidateKey: candidate.key,
+                        distance: distance,
+                        crossScript: crossScript,
+                        originalWordLength: originalLength
+                    ) {
                         letterMatches.append((candidate.preferred, distance))
                     }
-                    if let key = phoneticKey(word), key == candidate.key, key.count >= 3 {
+                    if let wordKey,
+                        wordKey == candidate.key,
+                        isPhoneticMatch(
+                            keyLength: wordKey.count,
+                            distance: distance,
+                            crossScript: crossScript
+                        ) {
                         soundMatches.append(candidate.preferred)
                     }
                 }
@@ -420,6 +489,157 @@ extension GlossaryCorrector {
         return found.values.sorted { $0.found.lowercased() < $1.found.lowercased() }
     }
 
+    private static func isCovered(_ range: NSRange, by settled: [NSRange]) -> Bool {
+        settled.contains { span in
+            range.location >= span.location && NSMaxRange(range) <= NSMaxRange(span)
+        }
+    }
+
+    private static func isLetterMatch(
+        letters: String,
+        candidateLatin: String,
+        wordKey: String?,
+        candidateKey: String,
+        distance: Int,
+        crossScript: Bool,
+        originalWordLength: Int
+    ) -> Bool {
+        let longest = max(letters.count, candidateLatin.count)
+        let shortest = min(letters.count, candidateLatin.count)
+        let lengthDifference = abs(letters.count - candidateLatin.count)
+        guard lengthDifference <= 2 else { return false }
+
+        if crossScript {
+            guard shortest >= suggestedAliasMinimumCharacters else { return false }
+            let keyPrefixOK =
+                wordKey == candidateKey
+                || (candidateKey.count >= 2 && (wordKey?.hasPrefix(candidateKey) ?? false))
+            if longest <= 5 {
+                return distance <= 2 && keyPrefixOK
+            }
+            if originalWordLength <= 5 && longest == 6 {
+                // Cyrillic digraph expansion (e.g. "ю" -> "iu" in "салют" -> "saliut") adds one
+                // Latin character relative to the 5-letter original spelling.
+                return distance <= 3 && keyPrefixOK
+            }
+            if longest <= 8 {
+                return distance <= 2 && keyPrefixOK
+            }
+            return distance <= 3 && keyPrefixOK
+        }
+
+        // Same-script matching stays strict so ordinary short words are never rewritten into
+        // unrelated glossary entries (regular English plurals are already excluded above).
+        guard shortest >= 5, longest >= 6 else { return false }
+        if longest <= 7 { return distance <= 1 }
+        if distance <= 2 { return true }
+        return distance == 3 && shortest >= 8 && sharedPrefixLength(letters, candidateLatin) >= 5
+    }
+
+    private static func isPhoneticMatch(
+        keyLength: Int,
+        distance: Int,
+        crossScript: Bool
+    ) -> Bool {
+        if keyLength >= 4 { return distance <= (crossScript ? 3 : 2) }
+        return crossScript && keyLength == 3 && distance <= 2
+    }
+
+    private static func isRegularEnglishPlural(word: String, of base: String) -> Bool {
+        guard !base.isEmpty else { return false }
+        if !base.hasSuffix("s"), word == base + "s" { return true }
+        if word == base + "es" { return true }
+        if base.hasSuffix("y"), word == String(base.dropLast()) + "ies" { return true }
+        return false
+    }
+
+    private static func sharedPrefixLength(_ left: String, _ right: String) -> Int {
+        var count = 0
+        for (a, b) in zip(left, right) {
+            if a == b { count += 1 } else { break }
+        }
+        return count
+    }
+
+    private static func isCrossScript(_ left: String, _ right: String) -> Bool {
+        let leftCyrillic = containsCyrillic(left)
+        let leftLatin = containsASCIIAlpha(left)
+        let rightCyrillic = containsCyrillic(right)
+        let rightLatin = containsASCIIAlpha(right)
+        return (leftCyrillic && rightLatin && !rightCyrillic)
+            || (leftLatin && !leftCyrillic && rightCyrillic)
+    }
+
+    private static func containsCyrillic(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            (0x0400...0x04FF).contains(scalar.value)
+        }
+    }
+
+    private static func containsASCIIAlpha(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            (0x41...0x5A).contains(scalar.value) || (0x61...0x7A).contains(scalar.value)
+        }
+    }
+
+    private static func initialSoundClass(_ latin: String) -> Character? {
+        guard let first = latin.first else { return nil }
+        switch first {
+        case "a", "e", "i", "o", "u", "y": return "v"
+        default: return soundClass(first) ?? first
+        }
+    }
+
+    /// Everyday English and Russian words that fuzzy matching must never rewrite into a glossary
+    /// term, even when they occur near another glossary term.
+    private static let commonStopWords: Set<String> = [
+        "about", "after", "again", "against", "also", "always", "another", "around",
+        "back", "because", "been", "before", "being", "between", "both", "broadway", "build",
+        "call", "called", "carton", "case", "check", "checked", "come", "could",
+        "data", "deal", "does", "doing", "done", "down",
+        "each", "else", "even", "every",
+        "faith", "file", "find", "first", "from",
+        "give", "good", "great",
+        "have", "help", "here", "high", "home",
+        "into",
+        "join", "just",
+        "keep", "know",
+        "last", "left", "less", "like", "line", "list", "live", "load", "long", "look",
+        "made", "make", "many", "maybe", "mean", "milk", "more", "most", "much", "must",
+        "name", "need", "next", "note",
+        "only", "open", "order", "other", "over",
+        "page", "paper", "part", "plan", "play", "point", "post", "push",
+        "read", "real", "remarkable", "right", "room",
+        "said", "same", "save", "seen", "send", "sent", "ship", "show", "side", "skew",
+        "some", "soon", "sort", "stars", "start", "stats", "stay", "step", "still", "stop",
+        "store", "such", "sure",
+        "take", "talk", "team", "tell", "than", "that", "them", "then", "there", "these",
+        "they", "thing", "think", "this", "those", "time", "told", "took", "true", "turn",
+        "used", "user",
+        "very",
+        "want", "week", "well", "went", "were", "what", "when", "where", "which", "while",
+        "will", "with", "word", "work",
+        "year", "your",
+        "более", "больше", "будет", "было", "быстрее", "быть",
+        "вообще", "вопрос", "время", "вчера",
+        "делает", "делать",
+        "заказ", "здесь",
+        "именно",
+        "когда", "конечно", "кроме",
+        "лучше",
+        "меньше", "место", "можно",
+        "надо", "наш", "нашего", "наши", "нашим", "нельзя", "ничего", "номер", "нужно",
+        "ответ", "очень",
+        "перед", "потом", "почему", "почти", "привет", "просто",
+        "работает", "работать", "ранее",
+        "сегодня", "сейчас", "сказать", "склад", "слово", "спасибо", "сразу", "строка",
+        "также", "таким", "такой", "теперь", "тоже", "только", "туда",
+        "утром",
+        "хорошо",
+        "через", "чтобы",
+        "этого", "этой", "этом", "этот",
+    ]
+
     /// The words of a text, with a hyphen kept inside one so "карт-ровер" is a single word.
     static func words(in text: String) -> [String] {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
@@ -433,18 +653,33 @@ extension GlossaryCorrector {
         pattern: "[\\p{L}\\p{N}][\\p{L}\\p{N}\\-]*"
     )
 
-    /// Replaces every whole-word occurrence of one spelling with another.
-    static func replacing(_ alias: String, with preferred: String, in text: String) -> String {
+    /// Replaces every whole-word occurrence of one spelling with another, skipping any match that
+    /// sits inside a settled preferred-spelling span of `matcher`.
+    static func replacing(
+        _ alias: String,
+        with preferred: String,
+        in text: String,
+        protectedBy matcher: Matcher? = nil
+    ) -> (text: String, replacements: Int) {
         guard let expression = expression(for: [NSRegularExpression.escapedPattern(for: alias)]) else {
-            return text
+            return (text, 0)
         }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return expression.stringByReplacingMatches(
-            in: text,
-            options: [],
-            range: range,
-            withTemplate: NSRegularExpression.escapedTemplate(for: preferred)
-        )
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        let settled = matcher?.settledRanges(in: text) ?? []
+        let matches = expression.matches(in: text, options: [], range: fullRange)
+            .filter { !isCovered($0.range, by: settled) }
+        guard !matches.isEmpty else { return (text, 0) }
+        var output = ""
+        output.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        for match in matches {
+            guard let range = Range(match.range, in: text) else { continue }
+            output.append(contentsOf: text[cursor..<range.lowerBound])
+            output.append(contentsOf: preferred)
+            cursor = range.upperBound
+        }
+        output.append(contentsOf: text[cursor...])
+        return (output, matches.count)
     }
 
     /// The sound of a word, written so two spellings of it can be compared.
@@ -515,17 +750,6 @@ extension GlossaryCorrector {
         case "r": "r"
         default: nil
         }
-    }
-
-    /// How far two spellings may differ and still be one word, by letters.
-    ///
-    /// One edit for a short word, two for one of four or five letters, three for a longer one. The
-    /// window grows with the word because a longer word has more places for a decoder to slip, and
-    /// because a three-edit window on a four-letter word would reach half the language.
-    static func letterAllowance(_ left: String, _ right: String) -> Int {
-        let longest = max(left.count, right.count)
-        if longest <= 3 { return 1 }
-        return longest <= 5 ? 2 : 3
     }
 
     /// A spelling written in Latin letters and nothing else.

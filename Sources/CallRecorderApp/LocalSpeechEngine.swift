@@ -31,12 +31,22 @@ enum LocalSpeechEngineError: LocalizedError {
 /// The transcriber talks to this rather than to the model itself, so the passes that clean and
 /// write a transcript can be exercised without model weights on disk.
 protocol SpeechReading: Sendable {
+    /// Whether this reader consumes decoder prompt hints (`hotwords`).
+    ///
+    /// Local GigaAM ignores decoder prompt lists, so callers can skip computing usage-ranked
+    /// hotwords when decoding locally.
+    var usesPromptHints: Bool { get }
+
     func transcribe(
         audio: URL,
         language: String,
         hotwords: [String],
         cancellation: ProcessCancellation?
     ) async throws -> SpeechTranscript
+}
+
+extension SpeechReading {
+    var usesPromptHints: Bool { true }
 }
 
 /// What the local transcription script answers with.
@@ -65,6 +75,7 @@ struct LocalTranscriptDocument: Decodable, Sendable {
 actor LocalSpeechEngine: SpeechReading {
     /// What a transcript says this reader is. Written into the call's metadata.
     static let readerName = "GigaAM Multilingual v2"
+    nonisolated var usesPromptHints: Bool { false }
 
     private var python: URL?
     private let script: URL?

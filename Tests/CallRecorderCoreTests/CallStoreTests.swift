@@ -760,6 +760,73 @@ struct CallStoreTests {
         #expect(counts["geodis"] == 0)
     }
 
+    @Test("glossary usage requires whole-word boundaries across Latin, Cyrillic, and punctuation")
+    func glossaryUsageRespectsWordBoundaries() async throws {
+        let path = temporaryDatabasePath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let store = try CallStore(path: path)
+        try await store.migrate()
+        _ = try await store.upsertGlossaryTerm(preferred: "FP", aliases: ["F P"])
+        _ = try await store.upsertGlossaryTerm(preferred: "Лев", aliases: [])
+        _ = try await store.upsertGlossaryTerm(preferred: "C++", aliases: [])
+        _ = try await store.upsertGlossaryTerm(preferred: "Ship", aliases: [])
+
+        let transcripts = [
+            // Substrings only: must not count.
+            "Visit http://example.com for shipment details and левый поворот.",
+            // Rejected substring followed by a real whole-word occurrence in the same transcript:
+            // must count once, even when mentioned twice.
+            "Shipment failed, then one Ship arrived and another Ship departed.",
+            // Standalone punctuation-bounded term and Cyrillic standalone word.
+            "We wrote (C++) for FP, and Лев confirmed.",
+        ]
+        for (index, text) in transcripts.enumerated() {
+            let callID = CallID(rawValue: UUID())
+            try await store.createCall(
+                .started(id: callID, at: Date(timeIntervalSince1970: 1_800_000_000 + Double(index)))
+            )
+            try await store.saveTranscript(
+                TranscriptRecord(
+                    callID: callID,
+                    language: "ru",
+                    model: "gigaam",
+                    text: text,
+                    markdownPath: "/tmp/wb-\(index).md",
+                    jsonPath: "/tmp/wb-\(index).json"
+                )
+            )
+        }
+
+        let counts = try await store.glossaryUsageCounts()
+
+        #expect(counts["fp"] == 1)
+        #expect(counts["лев"] == 1)
+        #expect(counts["c++"] == 1)
+        #expect(counts["ship"] == 1)
+    }
+
+    @Test("upsertGlossaryTerm normalizes whitespace, folded duplicates, and self-aliases idempotently")
+    func upsertGlossaryTermNormalizesAliases() async throws {
+        let path = temporaryDatabasePath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let store = try CallStore(path: path)
+        try await store.migrate()
+
+        let first = try await store.upsertGlossaryTerm(
+            preferred: "  Call   Recorder ",
+            aliases: ["Call Recorder", "call recorder", "  ", "Recorder", "recorder", "Recórder", "Call  Wrecker"]
+        )
+        #expect(first.preferred == "Call Recorder")
+        #expect(first.aliases == ["Recorder", "Call Wrecker"])
+
+        let second = try await store.upsertGlossaryTerm(
+            preferred: "call recorder",
+            aliases: ["Recorder", "Call Wrecker"]
+        )
+        #expect(second.id == first.id)
+        #expect(second.aliases == ["Recorder", "Call Wrecker"])
+    }
+
     @Test("glossary usage is empty when no transcript is saved yet")
     func glossaryUsageCountsWithoutIndex() async throws {
         // Given

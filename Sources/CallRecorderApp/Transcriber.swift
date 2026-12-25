@@ -51,7 +51,9 @@ struct Transcriber: Sendable {
         participants: [Participant],
         glossary: [GlossaryTerm],
         directory: URL,
-        localParticipant: Participant? = nil
+        localParticipant: Participant? = nil,
+        usageCounts: [String: Int] = [:],
+        participantDirectory: [Participant] = []
     ) async throws -> TranscriptRecord {
         try await Task.detached {
             try await transcribeSynchronously(
@@ -59,6 +61,8 @@ struct Transcriber: Sendable {
                 participants: participants, glossary: glossary,
                 directory: directory,
                 localParticipant: localParticipant,
+                usageCounts: usageCounts,
+                participantDirectory: participantDirectory,
                 cancellation: cancellation
             )
         }.value
@@ -72,6 +76,8 @@ struct Transcriber: Sendable {
         glossary: [GlossaryTerm],
         directory: URL,
         localParticipant: Participant?,
+        usageCounts: [String: Int],
+        participantDirectory: [Participant],
         cancellation: ProcessCancellation?
     ) async throws -> TranscriptRecord {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -113,13 +119,17 @@ struct Transcriber: Sendable {
         }
 
         var transcript: SpeechTranscript
-        // The names and terms worth spelling right, in the order the vocabulary pane ranks them.
-        // The model takes them as a list rather than as a prompt, so a long call keeps the people
-        // on it and the words the app was told about, and everything else is read from the audio.
-        let hotwords = PromptBuilder.hotwords(
-            participants: allParticipants,
-            glossary: glossary
-        )
+        // The names and terms worth spelling right for remote readers, ranked by recent usage and
+        // excluding absent directory participants. Local GigaAM ignores decoder prompts, so its
+        // hint list stays empty and post-decode correction handles the full glossary.
+        let hotwords = engine?.usesPromptHints == false
+            ? []
+            : PromptBuilder.hotwords(
+                participants: allParticipants,
+                glossary: glossary,
+                usageCounts: usageCounts,
+                participantDirectory: participantDirectory
+            )
         let systemURL = directory.appending(path: "system.m4a")
         let microphoneURL = directory.appending(path: "microphone.m4a")
         let hasSystem = FileManager.default.fileExists(atPath: systemURL.path)
@@ -151,28 +161,35 @@ struct Transcriber: Sendable {
         // the local reader and says the endpoint failed.
         let readerLabel = readers.isEmpty ? modelID : readers.joined(separator: " + ")
 
-        // Rewrite the misspellings the glossary knows about before anything is written. The
-        // saved file, the search index built from it, and every later reading of the call then
-        // share one spelling, which is what makes a keyword search for a real name work.
-        let outcome = transcript.applyingGlossary(terms: glossary)
+        // Rewrite the misspellings the glossary knows about before anything is written. Declared
+        // aliases stay authoritative for the whole glossary, including absent colleagues mentioned
+        // during the call.
+        let exactMatcher = GlossaryCorrector.matcher(for: glossary)
+        let outcome = transcript.applyingGlossary(exactMatcher)
         transcript = outcome.transcript
         if outcome.corrections > 0 {
             Logger(subsystem: "local.callrecorder.app", category: "transcription")
                 .notice("glossary corrected \(outcome.corrections, privacy: .public) spellings")
         }
 
-        // Then the spellings the model invented for a term the glossary declares but never aliased.
-        // The declared pass can only reach a wrong spelling the user already wrote down; this one
-        // reaches the ones the decoder made up, and says which it changed so the glossary pane can
-        // be given the alias by hand if the reader disagrees with it.
-        let invented = transcript.applyingSuggestedGlossary(terms: glossary)
+        // Then the spellings the model invented for declared terms without an explicit alias.
+        // Absent directory participants are excluded here so unrelated speech is not fuzzily
+        // rewritten to someone who was not on the call. Log aggregate counts only so spoken words
+        // and names never leak into unified logs.
+        let fuzzyGlossary = GlossaryUsage.excludingAbsentParticipants(
+            glossary,
+            present: allParticipants,
+            participantDirectory: participantDirectory
+        )
+        let invented = transcript.applyingSuggestedGlossary(
+            terms: fuzzyGlossary,
+            protectedTerms: glossary
+        )
         transcript = invented.transcript
-        for suggestion in invented.suggestions {
+        if invented.corrections > 0 {
             Logger(subsystem: "local.callrecorder.app", category: "transcription")
                 .notice(
-                    """
-                    glossary read "\(suggestion.found, privacy: .public)" as "\(suggestion.preferred, privacy: .public)" (\(suggestion.count, privacy: .public)x in this call)
-                    """
+                    "glossary matched \(invented.corrections, privacy: .public) inferred spellings across \(invented.suggestions.count, privacy: .public) terms"
                 )
         }
 
@@ -181,7 +198,11 @@ struct Transcriber: Sendable {
         // against a key this same transcript writes out in full, so the file is the evidence.
         let tickets = TicketKeyRepair.repairing(segments: transcript.segments)
         if tickets.repairs > 0 {
-            transcript = SpeechTranscript(language: transcript.language, segments: tickets.segments)
+            transcript = SpeechTranscript(
+                language: transcript.language,
+                segments: tickets.segments,
+                reader: transcript.reader
+            )
             Logger(subsystem: "local.callrecorder.app", category: "transcription")
                 .notice("wrote back \(tickets.repairs, privacy: .public) ticket numbers in full")
         }
@@ -197,7 +218,8 @@ struct Transcriber: Sendable {
         if artifacts.outcome.didChange {
             transcript = SpeechTranscript(
                 language: transcript.language,
-                segments: artifacts.segments
+                segments: artifacts.segments,
+                reader: transcript.reader
             )
             Logger(subsystem: "local.callrecorder.app", category: "transcription")
                 .notice(
@@ -216,7 +238,8 @@ struct Transcriber: Sendable {
         if duplicates.didChange {
             transcript = SpeechTranscript(
                 language: transcript.language,
-                segments: duplicates.segments
+                segments: duplicates.segments,
+                reader: transcript.reader
             )
             Logger(subsystem: "local.callrecorder.app", category: "transcription")
                 .notice(
@@ -228,6 +251,10 @@ struct Transcriber: Sendable {
             throw TranscriberError.repetitiveTranscript
         }
 
+        // Record only glossary terms that actually appear in the final cleaned transcript text,
+        // after artifact removal and deduplication, so empty calls and unrelated vocabulary do not
+        // bloat every call's transcript.json.
+        let relevantGlossary = GlossaryCorrector.matchedTerms(in: transcript.text, terms: glossary)
         let document = NormalizedTranscript(
             callId: callID.rawValue.uuidString,
             language: transcript.language,
@@ -235,7 +262,7 @@ struct Transcriber: Sendable {
             participants: allParticipants.map {
                 .init(id: $0.id.rawValue.uuidString, name: $0.name)
             },
-            glossary: glossary.map {
+            glossary: relevantGlossary.map {
                 .init(id: $0.id.rawValue.uuidString, preferred: $0.preferred, aliases: $0.aliases)
             },
             segments: transcript.segments
@@ -311,6 +338,8 @@ struct NormalizedTranscript: Codable, Sendable {
     let language: String
     let model: String
     let participants: [ParticipantMetadata]
+    /// Glossary terms that appeared in the final cleaned transcript (historical transcripts written
+    /// by older versions may still carry the full glossary snapshot and remain decodable).
     let glossary: [GlossaryMetadata]
     let segments: [TranscriptSegment]
 
