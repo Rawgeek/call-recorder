@@ -293,7 +293,7 @@ struct RemoteSpeechRequestTests {
     }
 }
 
-@Suite("Remote reader")
+@Suite("Remote reader", .serialized)
 struct RemoteSpeechReaderTests {
     @Test("a 200 verbose answer becomes a placed transcript")
     func readsTheAnswer() async throws {
