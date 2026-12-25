@@ -4,17 +4,17 @@ import Observation
 
 /// What the speech runtime needs from a Python environment, and where it looks for one.
 enum SpeechRuntimeRequirement {
-    /// The modules the transcription script imports.
-    static let modules = ["mlx", "mlx_audio"]
+    /// The modules the transcription script imports from the Python environment.
+    ///
+    /// The GigaAM inference code itself is vendored inside the app bundle, so the environment only
+    /// needs MLX, NumPy, and SentencePiece.
+    static let modules = ["mlx", "numpy", "sentencepiece"]
     /// What pip is asked for when they are missing, pinned to the versions this app was tested
     /// against.
     ///
-    /// The script calls into `mlx_audio` for the model, the audio, and the pieces it answers with,
-    /// and that library is under active development: its token budget is what lost a long call its
-    /// second half before this app read the audio in pieces of its own. A version that changes the
-    /// shape of an answer would change what a transcript says without this app changing at all, so
-    /// the versions are pinned here and move when the app does.
-    static let packages = ["mlx==0.32.2", "mlx-audio==0.5.6"]
+    /// MLX and SentencePiece are pinned to exact releases; NumPy stays on a compatible range so
+    /// shared speaker environments on Python 3.11 through 3.15 are neither broken nor downgraded.
+    static let packages = ["mlx==0.33.0", "sentencepiece==0.2.3", "numpy>=1.26,<3"]
 
     /// The versions those pins name, keyed by distribution name.
     ///
@@ -33,8 +33,8 @@ enum SpeechRuntimeRequirement {
 
     /// A distribution name with the spellings pip and its metadata disagree about folded together.
     ///
-    /// The same distribution is written `mlx-audio` in a pin and `mlx_audio` in its metadata, and
-    /// a check that treated those as two names would report every environment as mismatched.
+    /// Distribution names in pip pins and package metadata treat hyphens, underscores, and dots
+    /// equivalently, so folding them prevents false version mismatches.
     static func distributionKey(_ name: String) -> String {
         name.lowercased().replacingOccurrences(of: "_", with: "-").replacingOccurrences(of: ".", with: "-")
     }
@@ -69,24 +69,45 @@ enum SpeechRuntimeRequirement {
 /// Finds a Python on this Mac that can build the environment the model runs in.
 ///
 /// The app carries no interpreter: it is four hundred megabytes, and the one a Mac already has is
-/// the one to use. Two things have to be true of it. It has to be here, and it has to be 3.10 or
-/// newer, which is what mlx and its audio library ask for; a Mac's own /usr/bin/python3 is older
-/// than that, so the candidates are tried in order and the first that answers is the one used.
+/// the one to use. Two things have to be true of it. It has to be here, and it has to be 3.11
+/// through 3.15, which is what mlx 0.33.0 ships Apple Silicon wheels for; a Mac's own
+/// /usr/bin/python3 is older than that, so the candidates are tried in order and the first that
+/// answers is the one used.
 enum SpeechEnvironmentInterpreter {
-    /// The interpreters to try, in the order they are preferred: a Homebrew Python first, because
-    /// it is the one a person on this app's requirements list already installed.
+    /// The interpreters to try, in the order they are preferred: versioned Homebrew Pythons first
+    /// so a Mac whose unversioned `python3` has moved past the highest wheel-supported CPython
+    /// release still finds a compatible interpreter.
     static let candidates = [
+        "/opt/homebrew/bin/python3.15",
+        "/opt/homebrew/bin/python3.14",
+        "/opt/homebrew/bin/python3.13",
+        "/opt/homebrew/bin/python3.12",
+        "/opt/homebrew/bin/python3.11",
         "/opt/homebrew/bin/python3",
+        "/usr/local/bin/python3.15",
+        "/usr/local/bin/python3.14",
+        "/usr/local/bin/python3.13",
+        "/usr/local/bin/python3.12",
+        "/usr/local/bin/python3.11",
         "/usr/local/bin/python3",
         "/usr/bin/python3",
     ]
 
-    /// The oldest interpreter the packages are published for.
-    static let minimumVersion = (major: 3, minor: 10)
+    /// The oldest interpreter `mlx==0.33.0` publishes Apple Silicon wheels for.
+    static let minimumVersion = (major: 3, minor: 11)
+    /// The first interpreter version without published `mlx==0.33.0` wheels.
+    static let exclusiveMaximumVersion = (major: 3, minor: 16)
 
-    /// The first interpreter that is here and new enough, or nil when none is.
+    /// Human-readable range for UI and error messages.
+    static var supportedVersionRangeLabel: String {
+        let maxMinor = exclusiveMaximumVersion.minor - 1
+        return "\(minimumVersion.major).\(minimumVersion.minor) to "
+            + "\(exclusiveMaximumVersion.major).\(maxMinor)"
+    }
+
+    /// The first interpreter that is here and within the supported version range, or nil.
     ///
-    /// `probe` answers whether a named interpreter is new enough, so the search can be checked
+    /// `probe` answers whether a named interpreter is compatible, so the search can be checked
     /// without a Mac holding every version.
     static func base(
         candidates: [String] = SpeechEnvironmentInterpreter.candidates,
@@ -101,10 +122,23 @@ enum SpeechEnvironmentInterpreter {
         return nil
     }
 
-    /// Whether the interpreter reports a version the packages can be installed into.
+    /// Reads the interpreter's major.minor.micro version string, or nil when unreadable.
+    static func versionString(of python: URL) -> String? {
+        let script = "import sys; print('.'.join(str(x) for x in sys.version_info[:3]))"
+        guard
+            let outcome = try? ProcessRunner.run(executable: python, arguments: ["-c", script]),
+            outcome.exitCode == 0
+        else { return nil }
+        let trimmed = outcome.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Whether the interpreter reports a version with published wheels for the pinned packages.
     static func isNewEnough(_ python: URL) -> Bool {
         let script =
-            "import sys; print(sys.version_info >= (\(minimumVersion.major), \(minimumVersion.minor)))"
+            "import sys; v = sys.version_info[:2]; "
+            + "print((\(minimumVersion.major), \(minimumVersion.minor)) <= v "
+            + "< (\(exclusiveMaximumVersion.major), \(exclusiveMaximumVersion.minor)))"
         guard
             let outcome = try? ProcessRunner.run(executable: python, arguments: ["-c", script]),
             outcome.exitCode == 0
@@ -116,7 +150,7 @@ enum SpeechEnvironmentInterpreter {
 /// The Python environment the transcription model runs in.
 ///
 /// The published weights run on MLX, which is a Python library rather than something this app can
-/// link, so the app keeps an interpreter and two packages beside its models. The row that reports
+/// link, so the app keeps an interpreter and its pinned packages beside its models. The row that reports
 /// this is the one place a person is told what is missing and given the button that fetches it:
 /// the packages are a few hundred megabytes, and installing them without being asked would be a
 /// download nobody agreed to.
@@ -126,6 +160,8 @@ final class SpeechRuntime {
     enum State: Equatable {
         /// No interpreter was found where the app looks for one.
         case noPython
+        /// An interpreter exists, but its CPython version lacks wheels for the pinned MLX release.
+        case unsupportedPython(version: String)
         /// An interpreter is here, but the modules are not.
         case missingModules
         /// The modules are here, at versions other than the ones this build reads with.
@@ -207,6 +243,10 @@ final class SpeechRuntime {
     /// reading: a library that installs cleanly and answers differently would change a call's
     /// words, and nothing else in the app would notice.
     nonisolated static func probe(python: URL) -> State {
+        if !SpeechEnvironmentInterpreter.isNewEnough(python) {
+            let version = SpeechEnvironmentInterpreter.versionString(of: python) ?? "unknown"
+            return .unsupportedPython(version: version)
+        }
         let imports = SpeechRuntimeRequirement.modules.map { "import \($0)" }.joined(separator: "; ")
         guard
             let outcome = try? ProcessRunner.run(executable: python, arguments: ["-c", imports]),
@@ -269,16 +309,33 @@ final class SpeechRuntime {
                     guard canBuild, let base = SpeechEnvironmentInterpreter.base() else {
                         return .failure(SpeechRuntime.missingInterpreterMessage(canBuild: canBuild))
                     }
-                    switch SpeechRuntimeInstaller.createEnvironment(
+                    // Route through rollback-safe replacement so an existing managed venv with a
+                    // broken interpreter symlink (for example after uninstalling an older Homebrew
+                    // Python) is moved aside and cleanly rebuilt rather than overwritten in place.
+                    return SpeechRuntimeInstaller.replaceManagedEnvironment(
                         python: python,
                         base: base,
                         onLine: report
-                    ) {
-                    case .success:
-                        break
-                    case .failure(let message):
-                        return .failure(message)
+                    )
+                }
+                if !SpeechEnvironmentInterpreter.isNewEnough(python) {
+                    let version = SpeechEnvironmentInterpreter.versionString(of: python) ?? "unknown"
+                    guard canBuild else {
+                        return .failure(
+                            SpeechRuntime.unsupportedInterpreterMessage(
+                                version: version,
+                                canBuild: false
+                            )
+                        )
                     }
+                    guard let base = SpeechEnvironmentInterpreter.base() else {
+                        return .failure(SpeechRuntime.missingInterpreterMessage(canBuild: true))
+                    }
+                    return SpeechRuntimeInstaller.replaceManagedEnvironment(
+                        python: python,
+                        base: base,
+                        onLine: report
+                    )
                 }
                 return SpeechRuntimeInstaller.run(python: python, onLine: report)
             }.value
@@ -300,13 +357,28 @@ final class SpeechRuntime {
 
     /// What a person is told when the app has no interpreter to install into.
     nonisolated static func missingInterpreterMessage(canBuild: Bool) -> String {
-        canBuild
-            ? "No Python \(SpeechEnvironmentInterpreter.minimumVersion.major)."
-                + "\(SpeechEnvironmentInterpreter.minimumVersion.minor) or newer was found on this "
-                + "Mac, and the transcription model needs one. Install Python from python.org or "
-                + "with Homebrew, then try again."
+        return canBuild
+            ? "No Python \(SpeechEnvironmentInterpreter.supportedVersionRangeLabel) "
+                + "was found on this Mac, and the transcription model needs one. Install Python "
+                + "from python.org or with Homebrew (for example `brew install python3`), then "
+                + "try again."
             : "The Python environment chosen in Speaker setup is not there. Choose another in "
                 + "Review Speakers, Speaker setup."
+    }
+
+    /// What a person is told when an existing interpreter is outside the supported version range.
+    nonisolated static func unsupportedInterpreterMessage(
+        version: String,
+        canBuild: Bool
+    ) -> String {
+        let range = SpeechEnvironmentInterpreter.supportedVersionRangeLabel
+        return canBuild
+            ? "This environment uses Python \(version), and this build requires Python \(range). "
+                + "Rebuild replaces the app's managed environment using a compatible Python on "
+                + "this Mac."
+            : "The Python environment chosen in Speaker setup uses Python \(version), and this "
+                + "build requires Python \(range). Choose a compatible environment in Review "
+                + "Speakers, Speaker setup."
     }
 
     /// Turns one line of pip output into progress, when the line carries a number.
@@ -394,6 +466,64 @@ enum SpeechRuntimeInstaller {
         return .success
     }
 
+    /// Replaces an outdated managed environment with rollback if creation, install, or probe fails.
+    ///
+    /// Moving the existing environment aside before creating the new venv at its final path avoids
+    /// venv absolute-path breakage while preserving the working environment on any failure.
+    static func replaceManagedEnvironment(
+        python: URL,
+        base: URL,
+        onLine: @escaping @Sendable (String) -> Void,
+        create: (URL, URL, @escaping @Sendable (String) -> Void) -> Outcome = createEnvironment,
+        installPackages: (URL, @escaping @Sendable (String) -> Void) -> Outcome = run,
+        verify: (URL) -> SpeechRuntime.State = SpeechRuntime.probe
+    ) -> Outcome {
+        let fm = FileManager.default
+        let directory = python.deletingLastPathComponent().deletingLastPathComponent()
+        let backup = directory.deletingLastPathComponent().appending(
+            path: directory.lastPathComponent + ".previous-\(UUID().uuidString)",
+            directoryHint: .isDirectory
+        )
+        var movedAside = false
+
+        func restore() {
+            try? fm.removeItem(at: directory)
+            if movedAside {
+                try? fm.moveItem(at: backup, to: directory)
+            }
+        }
+
+        if fm.fileExists(atPath: directory.path) {
+            do {
+                try fm.moveItem(at: directory, to: backup)
+                movedAside = true
+            } catch {
+                return .failure(
+                    "Could not back up the existing Python environment: "
+                        + error.localizedDescription
+                )
+            }
+        }
+
+        if case .failure(let message) = create(python, base, onLine) {
+            restore()
+            return .failure(message)
+        }
+        if case .failure(let message) = installPackages(python, onLine) {
+            restore()
+            return .failure(message)
+        }
+        let probed = verify(python)
+        guard probed.isReady else {
+            restore()
+            return .failure("The rebuilt Python environment failed verification.")
+        }
+        if movedAside {
+            try? fm.removeItem(at: backup)
+        }
+        return .success
+    }
+
     /// The last of what a command said, which is the part that names the fault.
     static func tail(of text: String, or fallback: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -440,7 +570,10 @@ enum SpeechRuntimeInstaller {
         }
         let process = Process()
         process.executableURL = python
-        process.arguments = ["-m", "pip", "install", "--upgrade"] + SpeechRuntimeRequirement.packages
+        // Omit --upgrade so an existing compatible NumPy installation (for example in a shared
+        // speaker environment using Numba/librosa) is left untouched, while exact == pins for
+        // mlx and sentencepiece still enforce their tested versions.
+        process.arguments = ["-m", "pip", "install"] + SpeechRuntimeRequirement.packages
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe

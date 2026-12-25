@@ -67,12 +67,12 @@ struct RealPipelineTests {
         )
 
         // When: the call is read the way a call is read, by the app's own pipeline.
-        let engine = try QwenEngineTestsSupport.engine()
+        let engine = try LocalSpeechEngineTestsSupport.engine()
         let readingStarted = Date()
         let record = try await pipeline.transcribe(
             callID: callID,
             audio: audio,
-            modelID: SupportingModel.qwen3ASRID,
+            modelID: SupportingModel.speechModelID,
             participantIDs: [],
             glossary: [],
             directory: directory,
@@ -179,7 +179,7 @@ struct SupportingCatalogTests {
     func catalogHoldsTheModelsThisBuildUses() {
         #expect(
             SupportingModel.catalog.map(\.id).sorted()
-                == [SupportingModel.embeddingGemmaID, SupportingModel.qwen3ASRID].sorted()
+                == [SupportingModel.embeddingGemmaID, SupportingModel.speechModelID].sorted()
         )
     }
 
@@ -189,7 +189,7 @@ struct SupportingCatalogTests {
             .flatMap { [$0.id, $0.displayName, $0.detail, $0.repository, $0.versionLabel] }
             .joined(separator: " ")
             .lowercased()
-        for removed in ["whisper", "parakeet", "silero", "brief", "summar"] {
+        for removed in ["whisper", "parakeet", "silero", "qwen", "brief", "summar"] {
             #expect(!text.contains(removed), "the catalog still names \(removed)")
         }
     }
@@ -211,7 +211,7 @@ struct ReadingGateTests {
             applicationDirectory: TestEnvironment.applicationDirectory
         )
         let model = try #require(
-            manager.models.first { $0.id == SupportingModel.qwen3ASRID },
+            manager.models.first { $0.id == SupportingModel.speechModelID },
             "the build's own catalog holds the reader it reads with"
         )
         #expect(manager.state(for: model).isInstalled)

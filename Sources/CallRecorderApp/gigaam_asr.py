@@ -1,28 +1,17 @@
 #!/usr/bin/env python3
-"""Transcribe one recording with Qwen3-ASR on MLX.
+"""Transcribe one recording with GigaAM-Multilingual-v2 on Apple MLX.
 
-The model reads a piece of audio at a time, and the library around it carries two traps that cost
-a long meeting its second half:
-
-* the token budget is spent by the file rather than by the piece, and the library stops once the
-  budget is gone. A seventy-minute call came back ending in the middle of a sentence at exactly
-  eight thousand one hundred and ninety-two tokens;
-* a piece that opens on noise can send the decoder into a loop that repeats one letter until the
-  budget runs out. One ten-minute piece of the same call answered with six thousand seven hundred
-  words of the letter "с".
-
-This script reads the call in overlapping pieces, gives every piece its own budget, and checks each
-answer before it is kept. A piece the model does not keep -- it raised, it looped, or it said
-nothing at all -- is read again as both of its halves, front first, and each half keeps the times it
-has in the call; a half that loops is dropped and counted, and the app has its own rule for a
-transcript that lost too much.
+This script loads weights strictly from a local folder (zero network calls), reads the 16 kHz
+mono 16-bit PCM WAV produced by Call Recorder directly through Python's standard `wave` module
+(no `ffmpeg` lookup on `PATH`), splits long audio at quiet points, and decodes each piece with
+word-level timestamp alignment. A piece that raises or loops is retried as both of its halves
+with exact call-clock offsets; genuine silence exits cleanly with zero segments while complete
+decoder failure exits with code 4.
 
 Usage:
-  python3 qwen_asr.py --model <folder> --audio <wav> --output <json> [--language ru] [--hotwords a,b]
-  python3 qwen_asr.py --self-check
-  python3 qwen_asr.py --retry-check
-
-The audio must already be 16 kHz mono, which the app converts it to before calling this script.
+  python3 -B gigaam_asr.py --model <folder> --audio <wav> --output <json> [--language auto|ru|en|ru-en]
+  python3 -B gigaam_asr.py --self-check
+  python3 -B gigaam_asr.py --retry-check
 """
 
 from __future__ import annotations
@@ -32,27 +21,29 @@ import json
 import os
 import sys
 import time
+import wave
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-from pathlib import Path
+SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
 
 #: What an import the reading needs failed with, or None when everything is in place.
-#:
-#: An interpreter that cannot load these is answered with a sentence and exit 2, which is what the
-#: app shows. Raised as the import happened, the module the runtime lacks would read as a Python
-#: traceback in the middle of a call's log instead of as a runtime to install.
 RUNTIME_IMPORT_ERROR: str | None = None
 
 try:
     import mlx.core as mx
     import numpy as np
+    import sentencepiece  # noqa: F401 - verified for runtime completeness
 except Exception as error:  # noqa: BLE001 - reported, not swallowed
     RUNTIME_IMPORT_ERROR = str(error)
+    mx = None
     np = None
 
 #: Share of one repeated word above which an answer is read as a loop rather than as speech.
@@ -62,40 +53,36 @@ REPEAT_SHARE_LIMIT = 0.25
 REPEAT_COUNT_FLOOR = 40
 
 #: Copies of one phrase inside an answer that are a decoder loop rather than emphasis.
-#:
-#: The rule above needs eighty tokens before it looks, and a fifteen-second piece mostly answers
-#: with fewer: an answer that says one phrase three times was passed through to the transcript, and
-#: the app's own quality guard then refused the whole recording rather than the piece. On
-#: 2026-09-29 the nineteen-minute lesson that ran from 11:15 and the thirty-eight-minute one from
-#: 14:03 were read twice each and neither transcript was written at all. The numbers are the app's,
-#: so the two agree on what a loop is; the answer here is the one every other loop in this script
-#: already gets, which is to read the piece again through a narrower window and drop it if it loops
-#: twice. A single word is left alone on purpose: a person does say "no no no", which is why the
-#: app looks for a phrase of two words or more.
 PHRASE_COPY_FLOOR = 3
 PHRASE_MINIMUM_WORDS = 2
 PHRASE_MAXIMUM_WORDS = 8
 PHRASE_SHARE_LIMIT = 0.5
 
+#: Peak amplitude below which a chunk is treated as silence rather than speech.
+SILENCE_PEAK_FLOOR = 1e-4
+
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Read a recording with Qwen3-ASR.")
-    parser.add_argument("--model", help="Folder holding the MLX model.")
-    parser.add_argument("--audio", help="16 kHz mono wave to read.")
-    parser.add_argument("--output", help="Where the JSON goes.")
-    parser.add_argument("--language", default="auto", help="Language code, or auto.")
-    # Fifteen seconds, measured on the 2026-09-24 call (4221 s of Russian and English): 362 pieces
-    # in 247.7 s, against 14 pieces of about five minutes in 255.6 s. Shorter pieces are not slower
-    # here, and they place a speaker on a turn four times more closely, because the diarization is
-    # merged into the transcript by the overlap of a piece.
-    parser.add_argument("--chunk-seconds", type=float, default=15.0)
-    parser.add_argument("--overlap-seconds", type=float, default=1.5)
-    parser.add_argument("--max-tokens", type=int, default=2048)
-    parser.add_argument("--hotwords", default="", help="Comma-separated names and terms.")
+    parser = argparse.ArgumentParser(description="Read a recording with GigaAM Multilingual v2.")
+    parser.add_argument("--model", help="Folder holding the local MLX model files.")
+    parser.add_argument("--audio", help="16 kHz mono 16-bit PCM WAV to read.")
+    parser.add_argument("--output", help="Where the JSON transcript payload goes.")
+    parser.add_argument(
+        "--language",
+        default="auto",
+        help="Language code, mixture (e.g. ru-en), or auto.",
+    )
+    parser.add_argument("--chunk-seconds", type=float, default=20.0)
+    parser.add_argument(
+        "--dtype",
+        default="float16",
+        choices=("float16", "float32"),
+        help="Compute precision for the encoder and RNN-T decoder (language layers stay FP32).",
+    )
     parser.add_argument(
         "--self-check",
         action="store_true",
-        help="Answer the loop question for the built-in examples, without a model",
+        help="Answer the loop and language questions for the built-in examples, without a model",
     )
     parser.add_argument(
         "--retry-check",
@@ -103,6 +90,42 @@ def parse_args() -> argparse.Namespace:
         help="Answer the retry question for the built-in scenarios, without a model",
     )
     return parser.parse_args()
+
+
+def resolve_language(requested: str, supported_languages: tuple[str, ...]) -> str:
+    """Normalize a requested language tag for GigaAM-Multilingual-v2, falling back to auto."""
+    cleaned = (requested or "").strip().lower()
+    if cleaned in ("", "auto", "unknown"):
+        return "auto"
+    parts = [part.strip() for part in cleaned.split("-") if part.strip()]
+    if not parts:
+        return "auto"
+    supported = set(supported_languages)
+    if all(part in supported for part in parts):
+        unique_ordered = list(dict.fromkeys(parts))
+        return "-".join(unique_ordered)
+    print(
+        f"unsupported local language '{requested}'; falling back to auto",
+        file=sys.stderr,
+    )
+    return "auto"
+
+
+def read_wav_16k_mono(path: str) -> "np.ndarray":
+    """Read a 16 kHz mono 16-bit signed PCM WAV directly without invoking ffmpeg."""
+    with wave.open(path, "rb") as handle:
+        channels = handle.getnchannels()
+        sample_width = handle.getsampwidth()
+        sample_rate = handle.getframerate()
+        if channels != 1 or sample_width != 2 or sample_rate != 16_000:
+            raise ValueError(
+                f"expected 16 kHz mono 16-bit PCM WAV, got {sample_rate} Hz, "
+                f"{channels} channel(s), {sample_width * 8}-bit"
+            )
+        frames = handle.readframes(handle.getnframes())
+    if not frames:
+        return np.zeros((0,), dtype=np.float32)
+    return np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
 
 
 def spoken_words(text: str) -> list[str]:
@@ -127,7 +150,7 @@ def non_overlapping_copies(phrase: tuple[str, ...], tokens: list[str]) -> int:
     index = 0
     length = len(phrase)
     while index + length <= len(tokens):
-        if tuple(tokens[index:index + length]) == phrase:
+        if tuple(tokens[index : index + length]) == phrase:
             count += 1
             index += length
         else:
@@ -136,19 +159,14 @@ def non_overlapping_copies(phrase: tuple[str, ...], tokens: list[str]) -> int:
 
 
 def repeated_phrase_copies(tokens: list[str]) -> int:
-    """The copies the longest repeated phrase makes up, when they are most of the answer.
-
-    Overlapping runs are not counted, for the reason the app counts them the same way: six words
-    that hold three copies of a two-word phrase are three copies and not four, and a person
-    agreeing six times in one breath has said nothing twice.
-    """
+    """The copies the longest repeated phrase makes up, when they are most of the answer."""
     if len(tokens) < PHRASE_MINIMUM_WORDS * PHRASE_COPY_FLOOR:
         return 0
     longest = min(PHRASE_MAXIMUM_WORDS, len(tokens) // PHRASE_COPY_FLOOR)
     for length in range(longest, PHRASE_MINIMUM_WORDS - 1, -1):
         checked: set[tuple[str, ...]] = set()
         for start in range(0, len(tokens) - length + 1):
-            phrase = tuple(tokens[start:start + length])
+            phrase = tuple(tokens[start : start + length])
             if phrase in checked:
                 continue
             checked.add(phrase)
@@ -161,12 +179,7 @@ def repeated_phrase_copies(tokens: list[str]) -> int:
 
 
 def self_check() -> int:
-    """Answer the loop question for the built-in examples, so the rule can be read without a model.
-
-    Every example is a shape a call in this library has produced. An answer this calls a loop is
-    read again through a narrower window, and dropped when it loops twice, so the line between the
-    two answers below is the line between a piece a call keeps and a piece it loses.
-    """
+    """Answer the loop question for the built-in examples, so the rule can be read without a model."""
     examples = [
         ("a phrase three times and nothing else", True, "Thank you. Thank you. Thank you."),
         ("a phrase twice is a person", False, "Thank you. Thank you."),
@@ -193,51 +206,15 @@ def self_check() -> int:
     return 0 if all(answer["looping"] == answer["expected"] for answer in answers.values()) else 1
 
 
-def language_code(value: object) -> str:
-    """The language the model reported, as a two-letter code.
+@dataclass
+class DecodeAnswer:
+    """What one decoded window answered with."""
 
-    The library answers with a list when the audio was read in batches and with a string when it
-    was not, so both shapes arrive here.
-    """
-    if isinstance(value, (list, tuple)):
-        value = value[0] if value else None
-    if not isinstance(value, str):
-        return ""
-    code = value.strip().lower()
-    return code if len(code) == 2 else ""
-
-
-def quiet_cut(audio: "np.ndarray", rate: int, start: float, end: float) -> float:
-    """Moves a cut back to the quietest moment near it, so no word is split in two."""
-    window = int(rate * min(10.0, max(1.0, (end - start) / 4)))
-    edge = int(end * rate)
-    tail = audio[max(0, edge - window):edge]
-    if len(tail) == 0:
-        return end
-    frame = max(1, int(rate * 0.05))
-    trimmed = tail[: len(tail) - len(tail) % frame]
-    if len(trimmed) == 0:
-        return end
-    energy = np.sqrt((trimmed.reshape(-1, frame) ** 2).mean(axis=1))
-    quiet = int(np.argmin(energy))
-    return max(start + 1.0, (edge - len(tail)) / rate + quiet * 0.05)
-
-
-def split_audio(
-    audio: "np.ndarray", rate: int, chunk_seconds: float, overlap_seconds: float
-) -> list[tuple[float, float]]:
-    total = len(audio) / rate
-    if total <= chunk_seconds:
-        return [(0.0, total)]
-    pieces: list[tuple[float, float]] = []
-    start = 0.0
-    while start < total - 1.0:
-        end = min(start + chunk_seconds, total)
-        if end < total:
-            end = quiet_cut(audio, rate, start, end)
-        pieces.append((start, end))
-        start = max(end - overlap_seconds, start + 1.0)
-    return pieces
+    text: str
+    start: float
+    end: float
+    generation_tokens: int = 0
+    language: str = ""
 
 
 @dataclass
@@ -258,19 +235,10 @@ def read_piece(
     *,
     index: int,
 ) -> PieceReading:
-    """Reads one piece of the call, halving it when the whole of it cannot be kept.
-
-    A piece the model raises on, loops on, or says nothing about is offered again as both of its
-    halves, front first. Reading the front half alone is what the retry used to do, and it left the
-    back half of every piece it could not keep out of the transcript without a word. Each half is
-    placed by the times it has in the call, so a piece costs the words the model could not read and
-    nothing else. The loop question is asked of every window the model answers, the whole piece
-    included, and a window that loops is dropped and counted rather than kept.
-    """
+    """Reads one piece of the call, halving it when the whole of it cannot be kept."""
     reading = PieceReading(segments=[])
 
-    def attempt(window_start: float, window_end: float, number: int) -> str | None:
-        """One read of one window: its words when they can be kept, and None when they cannot."""
+    def attempt(window_start: float, window_end: float, number: int) -> dict[str, object] | None:
         try:
             result = decoder(window_start, window_end)
         except Exception as error:  # noqa: BLE001 - reported, not swallowed
@@ -278,43 +246,49 @@ def read_piece(
             reading.failed_attempts += 1
             return None
         reading.tokens += int(getattr(result, "generation_tokens", 0) or 0)
-        if not reading.detected:
-            reading.detected = language_code(getattr(result, "language", None))
-        text = (result.text or "").strip()
+        text = (getattr(result, "text", "") or "").strip()
         if is_looping(text):
             print(f"piece {index} attempt {number} looped", file=sys.stderr)
             reading.unreadable += 1
             return None
-        return text or None
+        if not text:
+            return None
+        seg_start = float(getattr(result, "start", window_start))
+        seg_end = float(getattr(result, "end", window_end))
+        seg_start = max(window_start, min(seg_start, window_end))
+        seg_end = max(seg_start, min(seg_end, window_end))
+        if seg_end <= seg_start:
+            seg_start, seg_end = window_start, window_end
+        return {"start": round(seg_start, 3), "end": round(seg_end, 3), "text": text}
 
-    text = attempt(start, end, 0)
-    if text is not None:
-        reading.segments.append({"start": start, "end": end, "text": text})
+    whole = attempt(start, end, 0)
+    if whole is not None:
+        reading.segments.append(whole)
         return reading
 
     middle = start + (end - start) / 2
     for number, (half_start, half_end) in enumerate(((start, middle), (middle, end)), start=1):
         half = attempt(half_start, half_end, number)
         if half is not None:
-            reading.segments.append({"start": half_start, "end": half_end, "text": half})
+            reading.segments.append(half)
     return reading
 
 
 class ScriptedAnswer:
     """What the model answered with, for a check that reads no audio."""
 
-    def __init__(self, text: str, language: str = "ru") -> None:
+    def __init__(self, text: str, language: str = "ru", start: float | None = None, end: float | None = None) -> None:
         self.text = text
         self.language = language
         self.generation_tokens = len(text.split())
+        if start is not None:
+            self.start = start
+        if end is not None:
+            self.end = end
 
 
 class ScriptedDecoder:
-    """A model that answers by window, and records every window it was asked about.
-
-    A scenario names the answer every window has, so the check drives the same helper a call drives
-    and reads back what that helper asked about and what it kept.
-    """
+    """A model that answers by window, and records every window it was asked about."""
 
     def __init__(self, answers: dict[tuple[float, float], object]) -> None:
         self.answers = answers
@@ -331,14 +305,7 @@ class ScriptedDecoder:
 
 
 def retry_check() -> int:
-    """Answer the retry question for the built-in scenarios, so the rule reads without a model.
-
-    Every scenario reads one fifteen-second piece -- the length a call is read in -- with the
-    shipping helper, driven by a model that answers by window. The shapes are the ones a piece of a
-    call can answer with: the model answered the whole of it, looped on it, raised on it, raised on
-    one half of it, and said nothing at all. Each scenario carries what the helper should have read
-    and kept, and a scenario that answers differently makes this check fail.
-    """
+    """Answer the retry question for the built-in scenarios, so the rule reads without a model."""
     piece = (0.0, 15.0)
     whole = ScriptedAnswer("the whole piece answers")
     looped = ScriptedAnswer("Thank you. Thank you. Thank you.")
@@ -346,8 +313,6 @@ def retry_check() -> int:
     failed = RuntimeError("the decoder fell over")
     first = ScriptedAnswer("the first half of the piece")
     second = ScriptedAnswer("the second half of the piece")
-    # A scenario is its name, the answer every window has, and what the check expects back: the
-    # windows the helper read, the windows it kept, the loops it dropped, and the failures it met.
     scenarios = [
         (
             "a whole piece that answers is read once",
@@ -385,8 +350,6 @@ def retry_check() -> int:
             reading.unreadable,
             reading.failed_attempts,
         )
-        # A piece that kept nothing is the dropped piece the run reports, which is also the count
-        # the exit code reads: a piece of silence is a quiet call, and not a runtime that failed.
         answered[name] = {
             "calls": [list(window) for window in observed[0]],
             "segments": [list(window) for window in observed[1]],
@@ -419,56 +382,95 @@ def main() -> int:
         print(f"the speech runtime cannot read audio: {RUNTIME_IMPORT_ERROR}", file=sys.stderr)
         return 2
     try:
-        from mlx_audio.stt.utils import load_audio, load_model
+        from gigaam_mlx import (
+            MULTILINGUAL_V2_LANGUAGES,
+            SAMPLE_RATE,
+            WIN_LENGTH,
+            compute_frame_shift,
+            compute_mel,
+            frames_to_words,
+            load_local_multilingual_model,
+            split_audio,
+        )
     except Exception as error:  # noqa: BLE001 - reported, not swallowed
-        print(f"the speech runtime cannot read audio: {error}", file=sys.stderr)
+        print(f"the speech runtime cannot load gigaam_mlx: {error}", file=sys.stderr)
         return 2
 
-    if not (Path(args.model) / "config.json").exists():
+    model_dir = Path(args.model)
+    required = ("config.json", "tokenizer.model", "weights.safetensors")
+    if any(not (model_dir / name).exists() for name in required):
         print(f"the model folder is incomplete: {args.model}", file=sys.stderr)
         return 3
 
-    model = load_model(args.model)
-    rate = int(model.sample_rate)
-    audio = np.asarray(load_audio(args.audio), dtype=np.float32)
-    language = None if args.language in ("", "auto", "unknown") else args.language
-    hotwords = [word.strip() for word in args.hotwords.split(",") if word.strip()]
+    resolved_language = resolve_language(args.language, MULTILINGUAL_V2_LANGUAGES)
+    model, tokenizer = load_local_multilingual_model(
+        str(model_dir),
+        dtype=args.dtype,
+        language=resolved_language,
+    )
+    audio = read_wav_16k_mono(args.audio)
+    duration = len(audio) / SAMPLE_RATE
 
-    pieces = split_audio(audio, rate, args.chunk_seconds, args.overlap_seconds)
+    chunks = split_audio(audio, max_chunk_sec=args.chunk_seconds, sr=SAMPLE_RATE) if len(audio) else []
     print(
-        f"reading {len(audio) / rate:.1f}s of audio in {len(pieces)} piece(s)",
+        f"reading {duration:.1f}s of audio in {len(chunks)} piece(s) "
+        f"(language={resolved_language}, dtype={args.dtype})",
         file=sys.stderr,
     )
 
     segments: list[dict[str, object]] = []
-    # A piece is dropped either because there was nothing in it to read, which is what a recording
-    # of silence answers, or because the model answered with something unusable. The difference
-    # decides the exit code: silence is a reading of a quiet call, and unusable answers on every
-    # piece are a runtime that could not read at all. Reported as one number, a broken run would
-    # look like a call nobody spoke on, and the app would keep an empty reading as the truth.
     dropped = 0
     unreadable = 0
     failed_attempts = 0
     tokens = 0
-    detected = ""
 
-    def decode(from_seconds: float, to_seconds: float) -> object:
-        """Reads one window of the converted track with the model."""
-        return model.generate(
-            audio[int(from_seconds * rate):int(to_seconds * rate)],
-            max_tokens=args.max_tokens,
-            language=language,
-            hotwords=hotwords or None,
+    def decode(from_seconds: float, to_seconds: float) -> DecodeAnswer:
+        start_sample = max(0, int(round(from_seconds * SAMPLE_RATE)))
+        end_sample = min(len(audio), int(round(to_seconds * SAMPLE_RATE)))
+        chunk_audio = audio[start_sample:end_sample]
+        if len(chunk_audio) < WIN_LENGTH or float(np.max(np.abs(chunk_audio))) < SILENCE_PEAK_FLOOR:
+            return DecodeAnswer(text="", start=from_seconds, end=to_seconds, generation_tokens=0)
+
+        mel = compute_mel(chunk_audio, sr=SAMPLE_RATE)
+        if mel.shape[0] == 0:
+            return DecodeAnswer(text="", start=from_seconds, end=to_seconds, generation_tokens=0)
+
+        encoded, seq_len = model.encode(mx.array(mel[np.newaxis]), language=resolved_language)
+        mx.eval(encoded)
+        seq_len_int = int(seq_len)
+        token_ids, frames = model.decode_with_timestamps(encoded, seq_len_int)
+        text = tokenizer.decode(list(token_ids)).strip()
+        if not text:
+            return DecodeAnswer(text="", start=from_seconds, end=to_seconds, generation_tokens=len(token_ids))
+
+        seg_start = from_seconds
+        seg_end = to_seconds
+        frame_shift = compute_frame_shift(len(chunk_audio), seq_len_int)
+        words = frames_to_words(tokenizer, token_ids, frames, frame_shift)
+        if words:
+            first_start = max(from_seconds, min(from_seconds + words[0]["start"], to_seconds))
+            last_end = max(first_start, min(from_seconds + words[-1]["end"], to_seconds))
+            if last_end > first_start:
+                seg_start = first_start
+                seg_end = last_end
+
+        return DecodeAnswer(
+            text=text,
+            start=seg_start,
+            end=seg_end,
+            generation_tokens=len(token_ids),
         )
 
-    for index, (start, end) in enumerate(pieces):
+    for index, chunk in enumerate(chunks):
+        start = float(chunk["start_sec"])
+        end = float(chunk["end_sec"])
+        chunk_audio = audio[int(chunk["start_sample"]) : int(chunk["end_sample"])]
+        if len(chunk_audio) < WIN_LENGTH or float(np.max(np.abs(chunk_audio))) < SILENCE_PEAK_FLOOR:
+            dropped += 1
+            continue
         reading = read_piece(decode, start, end, index=index)
-        # Every piece releases its buffers, including one that was thrown away: a loop holds the
-        # cache of the whole decode, which is what turns a stuck piece into a growing process.
         mx.clear_cache()
         tokens += reading.tokens
-        if not detected:
-            detected = reading.detected
         if reading.segments:
             segments.extend(reading.segments)
         else:
@@ -477,9 +479,9 @@ def main() -> int:
         failed_attempts += reading.failed_attempts
 
     payload = {
-        "language": args.language,
-        "detectedLanguage": detected,
-        "duration": len(audio) / rate,
+        "language": resolved_language,
+        "detectedLanguage": "",
+        "duration": duration,
         "segments": segments,
         "dropped": dropped,
         "generationTokens": tokens,
@@ -494,7 +496,7 @@ def main() -> int:
     )
     if not segments and (unreadable or failed_attempts):
         print(
-            f"no piece of {len(pieces)} could be read: {unreadable} answer(s) repeated instead of "
+            f"no piece of {len(chunks)} could be read: {unreadable} answer(s) repeated instead of "
             f"speaking, {failed_attempts} attempt(s) raised. The runtime or the model is not "
             "reading this audio.",
             file=sys.stderr,

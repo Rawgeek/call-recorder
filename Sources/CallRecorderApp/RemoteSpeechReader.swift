@@ -210,6 +210,8 @@ struct FallbackSpeechReader: SpeechReading {
     let local: any SpeechReading
     private let logger = Logger(subsystem: "local.callrecorder.app", category: "remote-speech")
 
+    var usesPromptHints: Bool { remote.usesPromptHints || local.usesPromptHints }
+
     func transcribe(
         audio: URL,
         language: String,

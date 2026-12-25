@@ -36,4 +36,67 @@ struct GlossaryUsageTests {
 
         #expect(ranked.map(\.preferred) == ["alfa", "Mike", "Zulu"])
     }
+
+    @Test("absent directory participants are excluded without dropping unrelated domain terms")
+    func excludesAbsentParticipantsStrictly() {
+        let present = Participant(id: ParticipantID(rawValue: UUID()), name: "Alex Kim")
+        let absentFull = Participant(id: ParticipantID(rawValue: UUID()), name: "Dana Holt")
+        let absentNick = Participant(id: ParticipantID(rawValue: UUID()), name: "Priya (Pat)")
+        let directory = [present, absentFull, absentNick]
+
+        let terms = [
+            term("Alex Kim", aliases: ["Alex K"]),
+            term("Dana Holt", aliases: ["Dana"]),
+            term("Pat", aliases: ["Priya (Pat)"]),
+            term("Holt Logistics", aliases: ["Holt"]),
+            term("Globex", aliases: ["Globexx"]),
+        ]
+
+        let scoped = GlossaryUsage.excludingAbsentParticipants(
+            terms,
+            present: [present],
+            participantDirectory: directory
+        )
+
+        // Present attendee and domain term sharing a surname word stay; absent attendee entries go.
+        #expect(scoped.map(\.preferred) == ["Alex Kim", "Holt Logistics", "Globex"])
+    }
+
+    @Test("promptTermIDs, hotwords, and remotePrompt agree on limits, ranking, and directory scope")
+    func promptSelectionAndBudgetStayInSync() {
+        let local = Participant(id: ParticipantID(rawValue: UUID()), name: "Sam")
+        let absent = Participant(id: ParticipantID(rawValue: UUID()), name: "Nora Vance")
+        let directory = [local, absent]
+
+        let absentTerm = term("Nora Vance", aliases: ["Nora"])
+        let frequent = term("CartRover", aliases: [])
+        let longTerms = (0..<50).map { term("LongVocabularyTerm\($0)") }
+        let glossary = [absentTerm, frequent] + longTerms
+        let usage = ["cartrover": 9, "nora vance": 50]
+
+        let hotwords = PromptBuilder.hotwords(
+            participants: [local],
+            glossary: glossary,
+            usageCounts: usage,
+            participantDirectory: directory
+        )
+        let ids = PromptBuilder.promptTermIDs(
+            participants: [local],
+            glossary: glossary,
+            usageCounts: usage,
+            participantDirectory: directory
+        )
+        let prompt = PromptBuilder.remotePrompt(from: hotwords)
+
+        #expect(hotwords.first == "Sam")
+        #expect(hotwords.dropFirst().first == "CartRover")
+        #expect(!hotwords.contains("Nora Vance"))
+        #expect(!ids.contains(absentTerm.id))
+        #expect(ids.contains(frequent.id))
+        // Every term in hotwords after the participant is reflected in promptTermIDs and prompt.
+        #expect(ids.count == hotwords.count - 1)
+        #expect(hotwords.count <= PromptBuilder.hotwordLimit)
+        #expect(prompt.count <= PromptBuilder.remotePromptMaximumCharacters)
+        #expect(prompt == hotwords.joined(separator: ", ") + ".")
+    }
 }

@@ -259,8 +259,24 @@ struct RemoteSpeechRequestTests {
         #expect(text.contains("verbose_json"))
         #expect(text.contains(#"name="language""#))
         #expect(text.contains(#"name="prompt""#))
-        #expect(text.contains("Floship warehouse"))
+        #expect(text.contains("Floship, warehouse."))
         #expect(text.hasSuffix("--BOUNDARY--\r\n"))
+    }
+
+    @Test("the remote prompt cleans punctuation, deduplicates, and honors the shared character cap")
+    func formatsAndCapsRemotePrompt() throws {
+        let longHints = (0..<60).map { "DomainTermNumber\($0)" }
+        let prompt = PromptBuilder.remotePrompt(
+            from: ["  Alice,  Smith ", "alice smith", "X", "  ", "Globex\nCorp"] + longHints
+        )
+
+        #expect(prompt.hasPrefix("Alice Smith, Globex Corp, "))
+        #expect(prompt.hasSuffix("."))
+        #expect(prompt.count <= PromptBuilder.remotePromptMaximumCharacters)
+        #expect(!prompt.contains(", X,"))
+        let entries = prompt.dropLast().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(entries.count <= PromptBuilder.hotwordLimit)
+        #expect(entries.count == Set(entries.map { $0.lowercased() }).count)
     }
 
     @Test("no token means no Authorization header, and auto means no language field")
@@ -278,6 +294,32 @@ struct RemoteSpeechRequestTests {
         #expect(!text.contains(#"name="language""#))
         #expect(!text.contains(#"name="prompt""#))
         #expect(!text.contains(#"name="model""#))
+    }
+
+    @Test("a mixed language setting omits the remote language field, while a two-letter remote code stays")
+    func handlesMixedAndRemoteOnlyLanguages() throws {
+        let mixed = try RemoteSpeechRequest.transcription(
+            configuration: RemoteSpeechConfiguration(baseURL: "https://host"),
+            audio: Data(),
+            filename: "audio.wav",
+            language: "ru-en",
+            hotwords: [],
+            boundary: "B"
+        )
+        let mixedText = try #require(mixed.httpBody.flatMap { String(data: $0, encoding: .utf8) })
+        #expect(!mixedText.contains(#"name="language""#))
+
+        let ukrainian = try RemoteSpeechRequest.transcription(
+            configuration: RemoteSpeechConfiguration(baseURL: "https://host"),
+            audio: Data(),
+            filename: "audio.wav",
+            language: "uk",
+            hotwords: [],
+            boundary: "B"
+        )
+        let ukText = try #require(ukrainian.httpBody.flatMap { String(data: $0, encoding: .utf8) })
+        #expect(ukText.contains(#"name="language""#))
+        #expect(ukText.contains("uk"))
     }
 
     @Test("the connection check sends one second of silence, never a call")
@@ -429,7 +471,7 @@ private struct FallbackReader: SpeechReading {
         calls.increment()
         switch failure {
         case .remote(let error): throw error
-        case .localMissing: throw QwenEngineError.runtimeMissing
+        case .localMissing: throw LocalSpeechEngineError.runtimeMissing
         case .cancelled: throw CancellationError()
         case nil: break
         }
@@ -477,7 +519,7 @@ struct SpeechReaderFallbackTests {
             answer: SpeechTranscript(
                 language: "en",
                 segments: [TranscriptSegment(startMs: 0, endMs: 1_000, text: "Local words")],
-                reader: "Qwen3-ASR 1.7B"
+                reader: "GigaAM Multilingual v2"
             )
         )
         let reader = FallbackSpeechReader(remote: remote, local: local)
@@ -490,7 +532,7 @@ struct SpeechReaderFallbackTests {
         )
 
         #expect(transcript.text == "Local words")
-        #expect(transcript.reader == "Qwen3-ASR 1.7B (remote endpoint failed)")
+        #expect(transcript.reader == "GigaAM Multilingual v2 (remote endpoint failed)")
         #expect(remote.calls.count == 1)
         #expect(local.calls.count == 1)
     }

@@ -1,33 +1,69 @@
 import Foundation
 
 public enum PromptBuilder {
-    /// Most words the reader is given beside the audio.
+    /// Most hints the remote reader is given beside the audio.
     ///
-    /// The list is a hint, and a call with forty participants and a vocabulary of hundreds would
-    /// hand the reader more words than it can weight. The words that matter most are the people on
-    /// the call and the vocabulary the user actually uses, and names are counted first, so a
-    /// crowded call keeps the people it was about.
-    public static let hotwordLimit = 60
+    /// Keeping the list focused avoids drowning the prompt in unrelated vocabulary or exceeding a
+    /// remote endpoint's prompt window. Names of the people on the call come first, followed by
+    /// the terms used most often in recent calls.
+    public static let hotwordLimit = 40
+
+    /// Maximum rendered character length of a remote speech prompt string (including comma
+    /// separators and terminal period). Shared between the Vocabulary preview and
+    /// ``RemoteSpeechRequest`` so both always agree on which terms fit.
+    public static let remotePromptMaximumCharacters = 480
+
+    /// Cleans one hint for inclusion in a comma-separated remote prompt.
+    public static func sanitizedHint(_ raw: String) -> String {
+        GlossarySanitizer.cleanedSpelling(raw.replacingOccurrences(of: ",", with: " "))
+    }
+
+    /// Formats a bounded comma-separated remote transcription prompt ending with a period.
+    public static func remotePrompt(
+        from hotwords: [String],
+        maximumCharacters: Int = PromptBuilder.remotePromptMaximumCharacters
+    ) -> String {
+        let selected = selectHints(
+            from: hotwords.map { ($0, ()) },
+            maximumCharacters: maximumCharacters
+        ).words
+        guard !selected.isEmpty else { return "" }
+        return selected.joined(separator: ", ") + "."
+    }
 
     /// The names and terms sent beside the audio, in the order they are sent.
     ///
-    /// The reader takes a list rather than a prompt, so nothing here is trimmed to a token budget:
-    /// the names come first, then the terms, and the list stops at ``hotwordLimit``.
+    /// Applies both ``hotwordLimit`` and ``remotePromptMaximumCharacters`` so the returned list
+    /// matches the exact entries formatted by ``remotePrompt(from:maximumCharacters:)``.
     public static func hotwords(
         participants: [Participant],
         glossary: [GlossaryTerm],
-        usageCounts: [String: Int] = [:]
+        usageCounts: [String: Int] = [:],
+        participantDirectory: [Participant] = []
     ) -> [String] {
-        list(participants: participants, glossary: glossary, usageCounts: usageCounts).words
+        list(
+            participants: participants,
+            glossary: glossary,
+            usageCounts: usageCounts,
+            participantDirectory: participantDirectory
+        ).words
     }
 
     /// Names the terms that are sent, as identifiers, so a list can mark each row.
     public static func promptTermIDs(
         participants: [Participant],
         glossary: [GlossaryTerm],
-        usageCounts: [String: Int] = [:]
+        usageCounts: [String: Int] = [:],
+        participantDirectory: [Participant] = []
     ) -> Set<GlossaryTermID> {
-        Set(list(participants: participants, glossary: glossary, usageCounts: usageCounts).terms.map(\.id))
+        Set(
+            list(
+                participants: participants,
+                glossary: glossary,
+                usageCounts: usageCounts,
+                participantDirectory: participantDirectory
+            ).terms.map(\.id)
+        )
     }
 
     /// The list as the reader receives it, and the glossary entries inside it.
@@ -38,36 +74,63 @@ public enum PromptBuilder {
     private static func list(
         participants: [Participant],
         glossary: [GlossaryTerm],
-        usageCounts: [String: Int]
+        usageCounts: [String: Int],
+        participantDirectory: [Participant]
     ) -> (words: [String], terms: [GlossaryTerm]) {
-        let ranked = prioritizedTerms(glossary, participants: participants, usageCounts: usageCounts)
-        let entries: [(word: String, term: GlossaryTerm?)] =
+        let ranked = prioritizedTerms(
+            glossary,
+            participants: participants,
+            usageCounts: usageCounts,
+            participantDirectory: participantDirectory
+        )
+        let entries: [(word: String, payload: GlossaryTerm?)] =
             participants.map { ($0.name, nil) } + ranked.map { ($0.preferred, $0) }
+        let selected = selectHints(from: entries, maximumCharacters: remotePromptMaximumCharacters)
+        return (selected.words, selected.payloads.compactMap { $0 })
+    }
+
+    /// Shared selection and budget accounting for both preview lists and formatted remote prompts.
+    private static func selectHints<Payload>(
+        from entries: [(word: String, payload: Payload)],
+        maximumCharacters: Int
+    ) -> (words: [String], payloads: [Payload]) {
+        guard maximumCharacters > 1 else { return ([], []) }
         var words: [String] = []
-        var terms: [GlossaryTerm] = []
+        var payloads: [Payload] = []
         var seen = Set<String>()
+        var length = 0
         for entry in entries {
-            let word = entry.word.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !word.isEmpty, seen.insert(word.lowercased()).inserted else { continue }
+            let word = sanitizedHint(entry.word)
+            guard word.count >= 2, seen.insert(word.lowercased()).inserted else { continue }
+            let added = (words.isEmpty ? 0 : 2) + word.count
+            // Reserve one character for the trailing period.
+            guard length + added + 1 <= maximumCharacters else { break }
             words.append(word)
-            if let term = entry.term { terms.append(term) }
+            payloads.append(entry.payload)
+            length += added
             if words.count == hotwordLimit { break }
         }
-        return (words, terms)
+        return (words, payloads)
     }
 
     /// Terms that spell a participant name come first, because a misheard name is the most
-    /// visible error in a meeting transcript. The remaining terms follow in the order of how
-    /// often they already appear in saved transcripts, then alphabetically so the order is
-    /// stable for terms that never appeared.
+    /// visible error in a meeting transcript. Absent directory participants are excluded so they
+    /// do not crowd out domain vocabulary. Remaining terms follow in recent usage order, then
+    /// alphabetically so the order is stable for unused terms.
     public static func prioritizedTerms(
         _ glossary: [GlossaryTerm],
         participants: [Participant],
-        usageCounts: [String: Int] = [:]
+        usageCounts: [String: Int] = [:],
+        participantDirectory: [Participant] = []
     ) -> [GlossaryTerm] {
-        let named = GlossaryUsage.namingParticipants(glossary, participants: participants)
+        let scoped = GlossaryUsage.excludingAbsentParticipants(
+            glossary,
+            present: participants,
+            participantDirectory: participantDirectory
+        )
+        let named = GlossaryUsage.namingParticipants(scoped, participants: participants)
         return GlossaryUsage.ranked(named, usageCounts: usageCounts) + GlossaryUsage.ranked(
-            glossary.filter { term in !named.contains(term) },
+            scoped.filter { term in !named.contains(term) },
             usageCounts: usageCounts
         )
     }
@@ -281,6 +344,11 @@ public enum TranscriptRenderer {
     /// - When diarization assigned speakerIndex: "Speaker 1", "Speaker 2", etc.
     /// - When one participant and no diarization: auto-attaches their name.
     /// - Otherwise: plain text.
+    ///
+    /// Consecutive turns from the same speaker are folded directly during rendering up to
+    /// ``maximumSpeakerParagraphCharacters``. When `timestamps` is enabled, only the opening
+    /// segment of each paragraph receives a generated `[HH:MM:SS]` stamp so folded continuation
+    /// turns do not inject repeated timestamps mid-paragraph.
     public static func markdown(
         transcript: SpeechTranscript,
         participants: [Participant],
@@ -288,9 +356,12 @@ public enum TranscriptRenderer {
         foldsSpeakerTurns: Bool = true
     ) -> String {
         let hasDiarization = transcript.segments.contains { $0.speakerIndex != nil }
-        let body = transcript.segments.compactMap { segment -> String? in
+        var paragraphs: [String] = []
+        var openSpeaker: String?
+
+        for segment in transcript.segments {
             let cleaned = clean(segment.text)
-            guard !cleaned.isEmpty else { return nil }
+            guard !cleaned.isEmpty else { continue }
 
             let speakerTag: String
             if let name = segment.speakerName {
@@ -304,21 +375,28 @@ public enum TranscriptRenderer {
             } else {
                 speakerTag = ""
             }
-            // The time goes after the speaker tag rather than in front of the line, so the shape a
-            // turn has -- a bold label, a colon, the words -- is the shape every reader of this file
-            // already knows how to find. The 2026-09-18 notes are read beside the audio, and the time
-            // is the only thing that connects the two.
+
+            if foldsSpeakerTurns, !speakerTag.isEmpty,
+                let currentSpeaker = openSpeaker,
+                speakerTag == currentSpeaker,
+                let previous = paragraphs.last,
+                previous.count + 1 + cleaned.count <= maximumSpeakerParagraphCharacters {
+                paragraphs[paragraphs.count - 1] = previous + " " + cleaned
+                continue
+            }
+
+            // The time goes after the speaker tag on the opening segment of each paragraph so
+            // speaker changes and rolled-over paragraphs stay jumpable beside the audio without
+            // scattering timestamps mid-sentence.
             let stamp = timestamps ? "[\(Self.timestamp(segment.startMs))] " : ""
-            return "\(speakerTag)\(stamp)\(cleaned)"
-        }.joined(separator: "\n\n")
+            paragraphs.append("\(speakerTag)\(stamp)\(cleaned)")
+            openSpeaker = speakerTag.isEmpty ? nil : speakerTag
+        }
 
-        let renderedBody = foldsSpeakerTurns
-            ? TranscriptRenderer.foldingSpeakerTurns(body).text
-            : body
-
+        let body = paragraphs.joined(separator: "\n\n")
         return """
             \(PromptBuilder.transcriptHeader(participants: participants))
-            \(renderedBody)
+            \(body)
             """
     }
 

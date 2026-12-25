@@ -370,6 +370,12 @@ export const listGlossary = async (
 
 const clean = (value: string): string => value.trim().split(/\s+/u).join(" ")
 const normalized = (value: string): string => value.normalize("NFKC").toLowerCase()
+const folded = (value: string): string =>
+  clean(value)
+    .normalize("NFD")
+    .replaceAll(/\p{Mn}/gu, "")
+    .normalize("NFC")
+    .toLowerCase()
 const cleanOptional = (value: string | null | undefined): string | null | undefined =>
   value === undefined ? undefined : value === null ? null : clean(value) || null
 const participant = (row: Row | readonly unknown[]): Participant =>
@@ -590,14 +596,17 @@ export const upsertGlossaryTerms = async (
     ...new Map(
       terms.map((term) => {
         const preferred = clean(term.preferred)
-        const aliases = [
-          ...new Map(
-            term.aliases.map((alias) => {
-              const cleaned = clean(alias)
-              return [normalized(cleaned), cleaned] as const
-            }),
-          ).values(),
-        ]
+        const foldedPreferred = folded(preferred)
+        const seenAliases = new Set<string>()
+        const aliases: string[] = []
+        for (const rawAlias of term.aliases) {
+          const cleaned = clean(rawAlias)
+          if (cleaned.length === 0) continue
+          const key = folded(cleaned)
+          if (key === foldedPreferred || seenAliases.has(key)) continue
+          seenAliases.add(key)
+          aliases.push(cleaned)
+        }
         return [normalized(preferred), { preferred, aliases }] as const
       }),
     ).entries(),

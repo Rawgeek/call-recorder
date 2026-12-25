@@ -157,7 +157,10 @@ struct DiarizationWaveformTests {
 
         class Embedder:
             def __init__(self):
-                self.reader = pyannote_io.Audio(sample_rate=sample_rate, mono="downmix")
+                try:
+                    self.reader = pyannote_io.Audio(sample_rate=sample_rate, mono="downmix")
+                except TypeError:
+                    self.reader = pyannote_io.Audio(sample_rate=sample_rate)
                 self.crops = []
                 self.calls = []
                 self.count_calls = 0

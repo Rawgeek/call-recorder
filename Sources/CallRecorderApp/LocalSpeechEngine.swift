@@ -2,8 +2,8 @@ import CallRecorderCore
 import Foundation
 import OSLog
 
-/// Why a call could not be read.
-enum QwenEngineError: LocalizedError {
+/// Why a local call transcription could not complete.
+enum LocalSpeechEngineError: LocalizedError {
     case runtimeMissing
     case modelMissing
     case scriptMissing
@@ -15,7 +15,7 @@ enum QwenEngineError: LocalizedError {
         case .runtimeMissing:
             "The speech runtime is missing. Install it in Settings, Models, Speech."
         case .modelMissing:
-            "The Qwen3-ASR model is not installed. Download it in Settings, Models, Speech."
+            "The GigaAM Multilingual v2 model is not installed. Download it in Settings, Models, Speech."
         case .scriptMissing:
             "The transcription script is missing from this build of the app."
         case .scriptFailed(let message):
@@ -29,8 +29,14 @@ enum QwenEngineError: LocalizedError {
 /// What can read one track of a recording into words.
 ///
 /// The transcriber talks to this rather than to the model itself, so the passes that clean and
-/// write a transcript can be exercised without a two-and-a-half-gigabyte model on disk.
+/// write a transcript can be exercised without model weights on disk.
 protocol SpeechReading: Sendable {
+    /// Whether this reader consumes decoder prompt hints (`hotwords`).
+    ///
+    /// Local GigaAM ignores decoder prompt lists, so callers can skip computing usage-ranked
+    /// hotwords when decoding locally.
+    var usesPromptHints: Bool { get }
+
     func transcribe(
         audio: URL,
         language: String,
@@ -39,8 +45,12 @@ protocol SpeechReading: Sendable {
     ) async throws -> SpeechTranscript
 }
 
-/// What the transcription script answers with.
-struct QwenTranscriptDocument: Decodable, Sendable {
+extension SpeechReading {
+    var usesPromptHints: Bool { true }
+}
+
+/// What the local transcription script answers with.
+struct LocalTranscriptDocument: Decodable, Sendable {
     struct Piece: Decodable, Sendable {
         let start: Double
         let end: Double
@@ -55,28 +65,23 @@ struct QwenTranscriptDocument: Decodable, Sendable {
     let seconds: Double
 }
 
-/// Reads recordings with Qwen3-ASR, run on MLX by the speech runtime.
+/// Reads recordings locally with GigaAM Multilingual v2 on Apple MLX.
 ///
-/// The model is a Python program rather than a framework this app links, because that is where the
-/// published weights run: the app keeps the model, the script, and the runtime in place, and hands
-/// the script one converted track at a time. The conversion is the same one every engine before it
-/// needed — 16 kHz mono — and it happens in a temporary folder that is removed afterwards.
-///
-/// A reading that comes back with no timed pieces is a fault rather than an empty call: words the
-/// model wrote without a time cannot be placed against the diarization, so nothing honest can be
-/// built from them.
-///
-/// The piece length the audio is read in is the script's own default, which is where it is measured
-/// and documented. It is left there rather than passed from here so that one number decides it.
-actor QwenEngine: SpeechReading {
+/// The model runs in the Python environment beside the app's models using the vendored MIT
+/// `gigaam_mlx` inference package bundled with the app. Audio is converted to 16 kHz mono PCM WAV
+/// first via Call Recorder's resolved `ffmpeg` binary, so the Python script never relies on
+/// `ffmpeg` in `PATH` and runs with `-B` so no bytecode caches are written inside the signed app
+/// bundle.
+actor LocalSpeechEngine: SpeechReading {
     /// What a transcript says this reader is. Written into the call's metadata.
-    static let readerName = "Qwen3-ASR 1.7B"
+    static let readerName = "GigaAM Multilingual v2"
+    nonisolated var usesPromptHints: Bool { false }
 
     private var python: URL?
     private let script: URL?
     private let ffmpeg: URL?
     private let model: URL
-    private let logger = Logger(subsystem: "local.callrecorder.app", category: "qwen")
+    private let logger = Logger(subsystem: "local.callrecorder.app", category: "speech")
 
     init(python: URL?, script: URL?, ffmpeg: URL?, model: URL) {
         self.python = python
@@ -86,10 +91,6 @@ actor QwenEngine: SpeechReading {
     }
 
     /// Moves the reader onto another Python environment.
-    ///
-    /// The environment is chosen in Speaker setup, which is the same choice the reader runs in, so
-    /// the next call is read in the environment the person picked rather than in the one this
-    /// launch started with.
     func use(python: URL?) {
         self.python = python
     }
@@ -110,13 +111,15 @@ actor QwenEngine: SpeechReading {
         cancellation: ProcessCancellation?
     ) async throws -> SpeechTranscript {
         guard let python, FileManager.default.isExecutableFile(atPath: python.path) else {
-            throw QwenEngineError.runtimeMissing
+            throw LocalSpeechEngineError.runtimeMissing
         }
-        guard let script else { throw QwenEngineError.scriptMissing }
-        guard let ffmpeg else { throw QwenEngineError.runtimeMissing }
+        guard let script else { throw LocalSpeechEngineError.scriptMissing }
+        guard let ffmpeg else { throw LocalSpeechEngineError.runtimeMissing }
         guard FileManager.default.fileExists(atPath: model.path) else {
-            throw QwenEngineError.modelMissing
+            throw LocalSpeechEngineError.modelMissing
         }
+
+        let effectiveLanguage = TranscriptLanguage.localLanguage(for: language)
 
         let converted = try SpeechWaveConverter.convert(
             audio: audio,
@@ -132,20 +135,20 @@ actor QwenEngine: SpeechReading {
         let result = try ProcessRunner.runChecked(
             executable: python,
             arguments: [
+                "-B",
                 script.path,
                 "--model", model.path,
                 "--audio", wave.path,
                 "--output", output.path,
-                "--language", language,
-                "--hotwords", hotwords.joined(separator: ","),
+                "--language", effectiveLanguage,
             ],
             cancellation: cancellation
         )
         guard FileManager.default.fileExists(atPath: output.path) else {
-            throw QwenEngineError.scriptFailed(result.standardError)
+            throw LocalSpeechEngineError.scriptFailed(result.standardError)
         }
         let document = try JSONDecoder().decode(
-            QwenTranscriptDocument.self,
+            LocalTranscriptDocument.self,
             from: Data(contentsOf: output)
         )
         let segments = document.segments
@@ -160,10 +163,10 @@ actor QwenEngine: SpeechReading {
         guard !segments.isEmpty else {
             let said = document.segments.map(\.text).joined()
             guard said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw QwenEngineError.untimedTranscript
+                throw LocalSpeechEngineError.untimedTranscript
             }
             return SpeechTranscript(
-                language: TranscriptLanguage.naming(requested: language, text: ""),
+                language: TranscriptLanguage.naming(requested: effectiveLanguage, text: ""),
                 segments: [],
                 reader: Self.readerName
             )
@@ -182,7 +185,7 @@ actor QwenEngine: SpeechReading {
             return code.count == 2 ? code : nil
         }
         return SpeechTranscript(
-            language: named ?? TranscriptLanguage.naming(requested: language, text: text),
+            language: named ?? TranscriptLanguage.naming(requested: effectiveLanguage, text: text),
             segments: segments,
             reader: Self.readerName
         )

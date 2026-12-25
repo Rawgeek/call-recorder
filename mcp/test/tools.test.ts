@@ -427,13 +427,58 @@ describe("Call Recorder MCP tools", () => {
     })
     const secondTerm = await client.callTool({
       name: "upsert_glossary_terms",
-      arguments: { terms: [{ preferred: "call recorder", aliases: ["Recorder"] }] },
+      arguments: {
+        terms: [
+          {
+            preferred: "call recorder",
+            aliases: [
+              "Call Recorder",
+              "call   recorder",
+              "Recorder",
+              "recorder",
+              "Recórder",
+              "Call  Wrecker",
+            ],
+          },
+        ],
+      },
     })
     const firstTerms = TermsResultSchema.parse(firstTerm.structuredContent)
     expect(firstTerms.terms[0]?.id).toBe(firstTerms.terms[0]?.id.toUpperCase())
     expect(secondTerm.structuredContent).toMatchObject({
-      terms: [{ id: firstTerms.terms[0]?.id, aliases: ["Recorder"] }],
+      terms: [{ id: firstTerms.terms[0]?.id, aliases: ["Recorder", "Call Wrecker"] }],
     })
+
+    // Re-upserting the same normalized aliases is idempotent and keeps the stable ID.
+    const thirdTerm = await client.callTool({
+      name: "upsert_glossary_terms",
+      arguments: {
+        terms: [{ preferred: "call recorder", aliases: ["Recorder", "Call Wrecker"] }],
+      },
+    })
+    expect(thirdTerm.structuredContent).toEqual(secondTerm.structuredContent)
+
+    // Canonical NFD folding matches Swift: preserves distinct symbols/spellings like CO2 for CO₂
+    // and Strasse for Straße while dropping combining-mark-only self-aliases like Артем for Артём.
+    const unicodeTerms = TermsResultSchema.parse(
+      (
+        await client.callTool({
+          name: "upsert_glossary_terms",
+          arguments: {
+            terms: [
+              { preferred: "CO₂", aliases: ["CO2", "co₂"] },
+              { preferred: "Straße", aliases: ["Strasse", "straße"] },
+              { preferred: "Артём", aliases: ["Артем"] },
+            ],
+          },
+        })
+      ).structuredContent,
+    )
+    expect(unicodeTerms.terms.map((t) => [t.preferred, t.aliases])).toEqual([
+      ["CO₂", ["CO2"]],
+      ["Straße", ["Strasse"]],
+      ["Артём", []],
+    ])
   })
 
   test("a duplicate glossary term can be removed and the removal is reported", async () => {

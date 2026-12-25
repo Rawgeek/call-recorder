@@ -123,7 +123,10 @@ public actor CallStore {
     ) async throws -> GlossaryTerm {
         let displayName = try Self.cleanedName(preferred)
         let normalizedName = Self.normalizedName(displayName)
-        let cleanedAliases = try aliases.map(Self.cleanedName)
+        let cleanedAliases = GlossarySanitizer.normalizeAliases(
+            preferred: displayName,
+            aliases: aliases
+        )
         let aliasesData = try JSONEncoder().encode(cleanedAliases)
         guard let aliasesJSON = String(data: aliasesData, encoding: .utf8) else {
             throw CallStoreError.invalidStoredAliases
@@ -177,7 +180,7 @@ public actor CallStore {
                 .map { Array($0.lowercased().utf8) }
                 .filter { $0.count > 1 }
             var matches = 0
-            for text in sample where spellings.contains(where: { Self.contains(text, $0) }) {
+            for text in sample where spellings.contains(where: { Self.containsWholeWord(text, $0) }) {
                 matches += 1
             }
             counts[term.preferred.lowercased()] = matches
@@ -185,17 +188,94 @@ public actor CallStore {
         return counts
     }
 
-    /// Byte-level substring search. `memmem` is the C library's tuned implementation, which keeps
-    /// the scan linear in the size of the transcripts instead of paying per-character cost.
-    static func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
+    /// Word-boundary-aware byte search built on `memmem`.
+    ///
+    /// Keeps C-speed linear scanning across transcripts while requiring both edges of a match to
+    /// sit outside letters and digits (ASCII and UTF-8 Unicode), so short terms like `"FP"` or
+    /// `"Lev"` do not match inside `"http"` or `"level"`. If an earlier hit sits inside a longer
+    /// word, scanning continues past it to find any genuine standalone occurrence in the same text.
+    static func containsWholeWord(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
         guard !needle.isEmpty, haystack.count >= needle.count else { return false }
         return haystack.withUnsafeBufferPointer { hay in
             needle.withUnsafeBufferPointer { pin in
                 guard let hayBase = hay.baseAddress, let pinBase = pin.baseAddress else {
                     return false
                 }
-                return memmem(hayBase, hay.count, pinBase, pin.count) != nil
+                let total = hay.count
+                let pinCount = pin.count
+                var offset = 0
+                while offset <= total - pinCount {
+                    guard
+                        let hitPtr = memmem(
+                            hayBase.advanced(by: offset),
+                            total - offset,
+                            pinBase,
+                            pinCount
+                        )
+                    else { return false }
+                    let hit = hayBase.distance(
+                        to: UnsafePointer(hitPtr.assumingMemoryBound(to: UInt8.self))
+                    )
+                    let end = hit + pinCount
+                    let leftOK = hit == 0 || !isWordScalarBefore(hayBase, index: hit)
+                    let rightOK = end == total || !isWordScalarAt(hayBase, total: total, index: end)
+                    if leftOK && rightOK { return true }
+                    offset = hit + 1
+                }
+                return false
             }
+        }
+    }
+
+    private static func isASCIIWordByte(_ byte: UInt8) -> Bool {
+        (byte >= 0x30 && byte <= 0x39)
+            || (byte >= 0x41 && byte <= 0x5A)
+            || (byte >= 0x61 && byte <= 0x7A)
+    }
+
+    private static func isWordScalarBefore(_ base: UnsafePointer<UInt8>, index: Int) -> Bool {
+        let last = base[index - 1]
+        if last < 0x80 { return isASCIIWordByte(last) }
+        var start = index - 1
+        while start > 0 && (base[start] & 0xC0) == 0x80 {
+            start -= 1
+        }
+        return isUTF8WordScalar(base, start: start, limit: index)
+    }
+
+    private static func isWordScalarAt(
+        _ base: UnsafePointer<UInt8>,
+        total: Int,
+        index: Int
+    ) -> Bool {
+        let first = base[index]
+        if first < 0x80 { return isASCIIWordByte(first) }
+        return isUTF8WordScalar(base, start: index, limit: min(total, index + 4))
+    }
+
+    private static func isUTF8WordScalar(
+        _ base: UnsafePointer<UInt8>,
+        start: Int,
+        limit: Int
+    ) -> Bool {
+        var decoder = UTF8()
+        struct PointerIterator: IteratorProtocol {
+            let base: UnsafePointer<UInt8>
+            let limit: Int
+            var cursor: Int
+            mutating func next() -> UInt8? {
+                guard cursor < limit else { return nil }
+                defer { cursor += 1 }
+                return base[cursor]
+            }
+        }
+        var iterator = PointerIterator(base: base, limit: limit, cursor: start)
+        switch decoder.decode(&iterator) {
+        case .scalarValue(let scalar):
+            let character = Character(scalar)
+            return character.isLetter || character.isNumber
+        case .emptyInput, .error:
+            return false
         }
     }
 

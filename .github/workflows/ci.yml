@@ -30,9 +30,9 @@ jobs:
           venv="$RUNNER_TEMP/speaker-crop-venv"
           python3 -m venv "$venv"
           "$venv/bin/python3" -m pip install --disable-pip-version-check \
-            torch==2.13.0 pyannote.core==6.0.1 soundfile==0.14.0
+            torch==2.16.0 pyannote.core==6.1.0 soundfile==0.14.0
           "$venv/bin/python3" -m pip install --disable-pip-version-check --no-deps \
-            pyannote.audio==4.0.7
+            pyannote.audio==4.2.0
           "$venv/bin/python3" -c "import torch, numpy, soundfile, pyannote.core"
           site_packages="$(
             "$venv/bin/python3" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])'
@@ -56,7 +56,7 @@ jobs:
         with:
           bun-version: latest
       - name: Install
-        run: bunx pnpm@10.33.2 install --frozen-lockfile --ignore-scripts
+        run: bunx pnpm@10.34.10 install --frozen-lockfile --ignore-scripts
       - name: Typecheck
         run: bun run typecheck
       - name: Test

@@ -62,6 +62,9 @@ struct CallPipeline: Sendable {
         let selectedIDs = participantIDs + [localParticipant?.id].compactMap { $0 }
         try await store.setParticipants(Array(Set(selectedIDs)), for: callID)
         let selectedParticipants = try await store.participants(for: callID)
+        let usageCounts = transcriber.engine?.usesPromptHints == true
+            ? ((try? await store.glossaryUsageCounts()) ?? [:])
+            : [:]
         let transcript = try await transcriber.transcribe(
             callID: callID,
             audio: audio,
@@ -69,7 +72,9 @@ struct CallPipeline: Sendable {
             participants: selectedParticipants,
             glossary: glossary,
             directory: directory,
-            localParticipant: localParticipant
+            localParticipant: localParticipant,
+            usageCounts: usageCounts,
+            participantDirectory: allParticipants
         )
         try await store.saveTranscript(transcript, queueIndexing: queueIndexing)
         return transcript

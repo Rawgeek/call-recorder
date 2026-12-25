@@ -398,8 +398,8 @@ final class AppModel {
     let supportingManager: SupportingModelManager
     /// The Python environment the transcription model runs in.
     let speechRuntime: SpeechRuntime
-    /// The reader that runs the model on a recording.
-    let qwenEngine: QwenEngine
+    /// The reader that runs the local model on a recording.
+    let localSpeechEngine: LocalSpeechEngine
     /// The bearer token for the remote reader, held only while the app runs.
     ///
     /// The Keychain is the store; this is the copy the settings field edits. It is read when the
@@ -442,7 +442,7 @@ final class AppModel {
 
     /// The transcription script, found the same two ways as the speaker script.
     private static func transcriptionScriptURL() -> URL? {
-        scriptURL(named: "qwen_asr")
+        scriptURL(named: "gigaam_asr")
     }
 
     /// Finds a Python script that travels inside the app.
@@ -486,7 +486,7 @@ final class AppModel {
     }
 
     /// What a transcript says it was read with.
-    static let transcriptionModelName = QwenEngine.readerName
+    static let transcriptionModelName = LocalSpeechEngine.readerName
 
     private let pipeline: CallPipeline?
     private let indexer: IndexerClient?
@@ -683,15 +683,14 @@ final class AppModel {
             python: python,
             managedPython: SpeechRuntimeRequirement.managed(applicationDirectory: applicationDirectory)
         )
-        // The reader is made once and kept: the model takes seconds to load into the graphics
-        // memory, and the call read at noon should not load it again after the call read at nine.
-        qwenEngine = QwenEngine(
+        // The reader is made once and kept so every track uses the same environment and model.
+        localSpeechEngine = LocalSpeechEngine(
             python: python,
             script: Self.transcriptionScriptURL(),
             ffmpeg: ToolLocator.standard.locate("ffmpeg"),
-            model: SupportingModel.qwenModel(
+            model: SupportingModel.speechModel(
                 in: applicationDirectory,
-                revision: supportingManager.record(forID: SupportingModel.qwen3ASRID)?.revision
+                revision: supportingManager.record(forID: SupportingModel.speechModelID)?.revision
             )
         )
         // Watch every window, so windows opened from menus or the Window menu also come forward.
@@ -749,16 +748,6 @@ final class AppModel {
         }
         updateStartAtLogin()
         startApplicationActivity()
-        // Nothing of ours is running this early, so a model server still holding one of this app's
-        // model files is a leftover from a build that crashed or that leaked, and it goes before
-        // anything else happens.
-        let modelsDirectory = applicationDirectory.appending(
-            path: "models",
-            directoryHint: .isDirectory
-        )
-        Task.detached(priority: .utility) {
-            OrphanedModelServers.endLeftovers(modelsDirectory: modelsDirectory)
-        }
         // Read through the setting every time, so turning automatic updates off takes effect at
         // the next check rather than at the next launch.
         appUpdater.automaticUpdatesEnabled = { [weak self] in
@@ -2088,7 +2077,7 @@ final class AppModel {
             defaults: defaults
         )
         speechRuntime.use(python: chosen)
-        let engine = qwenEngine
+        let engine = localSpeechEngine
         Task { await engine.use(python: chosen) }
         Task { await checkSpeakerRuntime() }
     }
@@ -3929,16 +3918,16 @@ final class AppModel {
 
     /// Whether the model and everything that runs it are in place.
     var transcriptionModelIsReady: Bool {
-        speechRuntime.state.isReady && qwenModelIsInstalled
+        speechRuntime.state.isReady && speechModelIsInstalled
     }
 
     /// The model this app records with, as the Speech card names it.
     var transcriptionModel: SupportingModel? {
-        supportingManager.models.first { $0.id == SupportingModel.qwen3ASRID }
+        supportingManager.models.first { $0.id == SupportingModel.speechModelID }
     }
 
     /// Whether the model's files are on disk and verified.
-    var qwenModelIsInstalled: Bool {
+    var speechModelIsInstalled: Bool {
         guard let model = transcriptionModel else { return false }
         return supportingManager.state(for: model).isInstalled
     }
@@ -4066,18 +4055,18 @@ final class AppModel {
     /// itself, and a Mac that has never installed the model can still read calls remotely.
     private var speechReaderIsAvailable: Bool {
         if remoteSpeechConfiguration != nil { return true }
-        return speechRuntime.state.isReady && qwenModelIsInstalled
+        return speechRuntime.state.isReady && speechModelIsInstalled
     }
 
     /// The reader for this call: local alone, or the endpoint with the local model behind it.
     private func makeSpeechReader() -> any SpeechReading {
-        guard let configuration = remoteSpeechConfiguration else { return qwenEngine }
+        guard let configuration = remoteSpeechConfiguration else { return localSpeechEngine }
         return FallbackSpeechReader(
             remote: RemoteSpeechReader(
                 configuration: configuration,
                 ffmpeg: ToolLocator.standard.locate("ffmpeg")
             ),
-            local: qwenEngine
+            local: localSpeechEngine
         )
     }
 

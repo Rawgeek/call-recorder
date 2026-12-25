@@ -3,10 +3,10 @@
 ## Requirements
 
 - Apple silicon Mac, macOS 15 (Sequoia) or newer.
-- Homebrew packages: `ffmpeg`, and `python3` at version 3.10 or newer. The app uses the Python
-  once to build the environment the transcription model runs in.
+- Homebrew packages: `ffmpeg`, and Python 3.11 through 3.15 (`python3`). The app uses the
+  Python once to build the environment the transcription model runs in.
 - Optional, for speaker labels: that same environment holding `pyannote.audio`, `librosa`, and
-  transformers 5.18, plus the local speaker models.
+  `transformers` 5.18 or newer, plus the local speaker models.
 
 ## From a release
 
@@ -16,7 +16,8 @@
    notarized by Apple.
 4. Approve **Microphone** and **Screen & System Audio Recording**.
 5. Settings -> Models: press **Set Up** beside the speech runtime, which builds the Python
-   environment and fetches `mlx` and `mlx-audio`, then download **Qwen3-ASR 1.7B** (2.3 GB).
+   environment and fetches `mlx`, `sentencepiece`, and `numpy`, then download **GigaAM Multilingual
+   v2** (1.5 GiB).
 6. Settings -> General: choose the microphone and the recordings folder.
 7. Settings -> Participants: add people and mark which one is you.
 
@@ -44,8 +45,7 @@ voice, so both are needed.
    in once (`hf auth login`). Nemotron 3 Diarization is not gated.
 2. ```sh
    python3 -m venv ~/pyannote-env
-   ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa
-   ~/pyannote-env/bin/pip install "transformers @ git+https://github.com/huggingface/transformers@f324707307757d9c0b8dac1c4462eceff911fa2f"
+   ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa "transformers>=5.18"
    ```
 3. In the app, open Review Speakers -> Speaker setup -> Choose Python Environment and select
    `~/pyannote-env/bin/python3`, then press **Check Speaker Setup**. If the check says the models

@@ -48,7 +48,7 @@ task_indexer="$task_contents/Resources/indexer"
 task_runtime="$task_temp/runtime"
 task_verify="$task_temp/verify-runtime"
 task_packages="$task_root/mcp/node_modules/.pnpm"
-task_onnx_dylib="libonnxruntime.1.24.3.dylib"
+task_onnx_dylib="libonnxruntime.1.dylib"
 
 task_signing_probe="$task_temp/signing-probe"
 task_signing_error="$task_temp/signing-error.txt"
@@ -80,7 +80,10 @@ cp .build/release/CallRecorder "$task_contents/MacOS/CallRecorder"
 cp Resources/Info.plist "$task_contents/Info.plist"
 cp Resources/AppIcon.icns "$task_contents/Resources/AppIcon.icns"
 cp Sources/CallRecorderApp/diarize.py "$task_contents/Resources/diarize.py"
-cp Sources/CallRecorderApp/qwen_asr.py "$task_contents/Resources/qwen_asr.py"
+cp Sources/CallRecorderApp/gigaam_asr.py "$task_contents/Resources/gigaam_asr.py"
+rm -rf "$task_contents/Resources/gigaam_mlx"
+ditto Sources/CallRecorderApp/gigaam_mlx "$task_contents/Resources/gigaam_mlx"
+rm -rf "$task_contents/Resources/gigaam_mlx/__pycache__"
 chmod 755 "$task_contents/MacOS/CallRecorder"
 # The binary carries a symbol table the app never reads: 13 MB of it is 8.5 MB without one.
 /usr/bin/strip -x -S "$task_contents/MacOS/CallRecorder"
@@ -115,26 +118,30 @@ chmod 755 "$task_runtime/bun"
 # - the browser, CommonJS, and minified builds of the embedding library, and its types and
 #   sources (7 MB): the runtime imports one file, dist/transformers.node.mjs.
 # - the source maps and type declarations of the ONNX runtime: nothing reads them at run time.
-ditto "$task_packages/@huggingface+transformers@4.2.0/node_modules/@huggingface/transformers/package.json" \
+ditto "$task_packages/@huggingface+transformers@4.3.2/node_modules/@huggingface/transformers/package.json" \
     "$task_runtime/node_modules/@huggingface/transformers/package.json"
-ditto "$task_packages/@huggingface+transformers@4.2.0/node_modules/@huggingface/transformers/dist/transformers.node.mjs" \
+ditto "$task_packages/@huggingface+transformers@4.3.2/node_modules/@huggingface/transformers/dist/transformers.node.mjs" \
     "$task_runtime/node_modules/@huggingface/transformers/dist/transformers.node.mjs"
 ditto "$task_packages/libsql@0.5.29/node_modules/libsql" "$task_runtime/node_modules/libsql"
 ditto "$task_packages/@libsql+darwin-arm64@0.5.29/node_modules/@libsql/darwin-arm64" \
     "$task_runtime/node_modules/@libsql/darwin-arm64"
 ditto "$task_packages/@neon-rs+load@0.0.4/node_modules/@neon-rs/load" "$task_runtime/node_modules/@neon-rs/load"
 # The database client reads this to pick the right binding for the platform.
-ditto "$task_packages/detect-libc@2.1.2/node_modules/detect-libc" "$task_runtime/node_modules/detect-libc"
-ditto "$task_packages/onnxruntime-common@1.24.3/node_modules/onnxruntime-common" \
+ditto "$task_packages/detect-libc@2.0.2/node_modules/detect-libc" "$task_runtime/node_modules/detect-libc"
+ditto "$task_packages/onnxruntime-common@1.30.0/node_modules/onnxruntime-common" \
     "$task_runtime/node_modules/onnxruntime-common"
-cp "$task_packages/onnxruntime-node@1.24.3/node_modules/onnxruntime-node/package.json" \
+cp "$task_packages/onnxruntime-node@1.30.0/node_modules/onnxruntime-node/package.json" \
     "$task_runtime/node_modules/onnxruntime-node/package.json"
 for task_script in index.js backend.js binding.js version.js; do
-    cp "$task_packages/onnxruntime-node@1.24.3/node_modules/onnxruntime-node/dist/$task_script" \
+    cp "$task_packages/onnxruntime-node@1.30.0/node_modules/onnxruntime-node/dist/$task_script" \
         "$task_runtime/node_modules/onnxruntime-node/dist/$task_script"
 done
-ditto "$task_packages/onnxruntime-node@1.24.3/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64" \
-    "$task_runtime/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64"
+# onnxruntime-node 1.30.0 ships two identical 44.6 MB dylibs; the native binding links
+# @rpath/libonnxruntime.1.dylib, so ship only the binding and that single library.
+cp "$task_packages/onnxruntime-node@1.30.0/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node" \
+    "$task_runtime/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node"
+cp "$task_packages/onnxruntime-node@1.30.0/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/$task_onnx_dylib" \
+    "$task_runtime/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/$task_onnx_dylib"
 cp scripts/indexer-deps/sharp/package.json "$task_runtime/node_modules/sharp/package.json"
 cp scripts/indexer-deps/sharp/index.js "$task_runtime/node_modules/sharp/index.js"
 
@@ -201,7 +208,14 @@ task_required=(
     "$task_contents/MacOS/CallRecorder"
     "$task_contents/Info.plist"
     "$task_contents/Resources/diarize.py"
-    "$task_contents/Resources/qwen_asr.py"
+    "$task_contents/Resources/gigaam_asr.py"
+    "$task_contents/Resources/gigaam_mlx/__init__.py"
+    "$task_contents/Resources/gigaam_mlx/audio.py"
+    "$task_contents/Resources/gigaam_mlx/language.py"
+    "$task_contents/Resources/gigaam_mlx/model.py"
+    "$task_contents/Resources/gigaam_mlx/timestamps.py"
+    "$task_contents/Resources/gigaam_mlx/zapformer.py"
+    "$task_contents/Resources/gigaam_mlx/LICENSE"
     "$task_indexer/bun"
     "$task_indexer/runtime.sha256"
 )
