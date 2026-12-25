@@ -100,11 +100,10 @@ matched against, and the app learns that profile when you confirm a name. All of
 2. Create a Python environment with the packages:
 
        python3 -m venv ~/pyannote-env
-       ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa
-       ~/pyannote-env/bin/pip install "transformers @ git+https://github.com/huggingface/transformers@f324707307757d9c0b8dac1c4462eceff911fa2f"
+       ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa "transformers>=5.18"
 
-   The turn model is read by transformers 5.18, which is not on PyPI yet, so that revision is
-   pinned. Both models are downloaded once, on first use, into the Hugging Face cache.
+   Nemotron 3 Diarization requires transformers 5.18 or newer from PyPI. Both models are downloaded
+   once, on first use, into the Hugging Face cache.
 
 3. In the app: open Review Speakers (the menu-bar panel, or Settings -> Recovery ->
    Review Speakers...), then Speaker setup -> Choose Python Environment, and select

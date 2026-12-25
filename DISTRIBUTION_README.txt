@@ -67,9 +67,9 @@ setup, or its own at
 which it builds when the transcription model is set up.
 No call audio leaves the Mac unless Remote endpoint is chosen in Settings > Models > Speech
 reader. That choice uploads each track to the endpoint you name. The environment needs
-pyannote.audio, libraries for the mel filter bank (librosa), and transformers 5.18, which is not on
-PyPI yet. Both models are downloaded once, after accepting the
-pyannote/speaker-diarization-community-1 license and signing in to Hugging Face.
+pyannote.audio, librosa, and transformers 5.18 or newer from PyPI. Both models are downloaded
+once, after accepting the pyannote/speaker-diarization-community-1 license and signing in to
+Hugging Face.
 
 If an operation fails, copy its error details or use Settings > Recovery to retry,
 check or back up the database, and export a redacted diagnostics bundle. A failure while

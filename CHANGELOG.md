@@ -12,8 +12,8 @@ versioning.
   rollback-safe managed environment rebuild from older Python versions), MCP libraries
   (`@huggingface/transformers` 4.3.2, `@libsql/client` 0.18.0, `@modelcontextprotocol/sdk` 1.32.3,
   `zod` 4.6.7, `@biomejs/biome` 2.6.12, `bun-types` 1.5.0, `typescript` 7.1.2, plus updated
-  overrides and `onnxruntime-node` 1.30.0 packaging), and `pyannote.audio` 4.2+ compatibility in
-  `diarize.py`.
+  overrides and `onnxruntime-node` 1.30.0 packaging), `pyannote.audio` 4.2+ compatibility in
+  `diarize.py`, and speaker setup guides using PyPI `transformers>=5.18` (verified on 5.27.1).
 - Removed dead legacy model code: deleted `OrphanedModelServers.swift` (`whisper-server` /
   `llama-server` sweep), unused single-file GGML updater and memory-fit types from
   `ModelUpdates.swift` and `ModelCatalog.swift`, and unused GigaAM v1–v3 Conformer, CTC,

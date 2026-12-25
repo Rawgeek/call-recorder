@@ -309,17 +309,14 @@ final class SpeechRuntime {
                     guard canBuild, let base = SpeechEnvironmentInterpreter.base() else {
                         return .failure(SpeechRuntime.missingInterpreterMessage(canBuild: canBuild))
                     }
-                    switch SpeechRuntimeInstaller.createEnvironment(
+                    // Route through rollback-safe replacement so an existing managed venv with a
+                    // broken interpreter symlink (for example after uninstalling an older Homebrew
+                    // Python) is moved aside and cleanly rebuilt rather than overwritten in place.
+                    return SpeechRuntimeInstaller.replaceManagedEnvironment(
                         python: python,
                         base: base,
                         onLine: report
-                    ) {
-                    case .success:
-                        break
-                    case .failure(let message):
-                        return .failure(message)
-                    }
-                    return SpeechRuntimeInstaller.run(python: python, onLine: report)
+                    )
                 }
                 if !SpeechEnvironmentInterpreter.isNewEnough(python) {
                     let version = SpeechEnvironmentInterpreter.versionString(of: python) ?? "unknown"

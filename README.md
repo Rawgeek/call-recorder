@@ -114,8 +114,8 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
 - [Homebrew](https://brew.sh) package: `ffmpeg` (capture and conversion).
 - Python 3.11 through 3.15, which the app uses once to build the environment the transcription
   model runs in. A Homebrew Python is the usual one: `brew install python3`.
-- Optional, for speaker labels: a local Python environment with `pyannote.audio`, `librosa` and
-  transformers 5.18. The transcription model runs in the same environment when one is chosen.
+- Optional, for speaker labels: a local Python environment with `pyannote.audio`, `librosa`, and
+  `transformers` 5.18 or newer. The transcription model runs in the same environment when one is chosen.
 
 ## Install
 
@@ -197,13 +197,10 @@ on the Mac.
 
    ```sh
    python3 -m venv ~/pyannote-env
-   ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa
-   ~/pyannote-env/bin/pip install \
-       "transformers @ git+https://github.com/huggingface/transformers@f324707307757d9c0b8dac1c4462eceff911fa2f"
+   ~/pyannote-env/bin/pip install pyannote.audio torch torchaudio librosa "transformers>=5.18"
    ```
 
-   The turn model is read by transformers 5.18, which is not on PyPI yet, so the revision above is
-   pinned.
+   Nemotron 3 Diarization requires `transformers` 5.18 or newer (available directly from PyPI).
 
 3. In the app: open **Review Speakers** (from the menu-bar panel, or **Settings -> Recovery ->
    Review Speakers...**), then **Speaker setup -> Choose Python Environment**, and select

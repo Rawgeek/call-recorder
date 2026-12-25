@@ -232,4 +232,54 @@ struct SpeechRuntimeInstallerTests {
         let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
         #expect(entries == ["python"])
     }
+
+    @Test("a managed environment with a broken interpreter symlink is cleanly replaced")
+    func replaceManagedEnvironmentHandlesBrokenSymlink() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let envDir = root.appending(path: "python", directoryHint: .isDirectory)
+        let binDir = envDir.appending(path: "bin", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let python = binDir.appending(path: "python3")
+        // Simulate an orphaned venv whose base Homebrew Python was uninstalled.
+        try FileManager.default.createSymbolicLink(
+            atPath: python.path,
+            withDestinationPath: "/nonexistent/homebrew/python3.10"
+        )
+        #expect(!FileManager.default.isExecutableFile(atPath: python.path))
+
+        let outcome = SpeechRuntimeInstaller.replaceManagedEnvironment(
+            python: python,
+            base: URL(filePath: "/opt/homebrew/bin/python3.15"),
+            onLine: { _ in },
+            create: { targetPython, _, _ in
+                let targetBin = targetPython.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(
+                    at: targetBin,
+                    withIntermediateDirectories: true
+                )
+                let script = "#!/bin/sh\nexit 0\n"
+                try? script.write(to: targetPython, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o755],
+                    ofItemAtPath: targetPython.path
+                )
+                return .success
+            },
+            installPackages: { _, _ in .success },
+            verify: { targetPython in
+                FileManager.default.isExecutableFile(atPath: targetPython.path)
+                    ? .ready
+                    : .noPython
+            }
+        )
+
+        guard case .success = outcome else {
+            Issue.record("expected broken-symlink rebuild to succeed, got \(outcome)")
+            return
+        }
+        #expect(FileManager.default.isExecutableFile(atPath: python.path))
+        let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(entries == ["python"])
+    }
 }
