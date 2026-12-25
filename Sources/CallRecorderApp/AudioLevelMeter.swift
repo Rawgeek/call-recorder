@@ -111,10 +111,9 @@ final class AudioLevelMeter: @unchecked Sendable {
         return heardAnything
     }
 
-    /// The loudest sample in one buffer, or nil when the buffer is not 32-bit float PCM.
+    /// The loudest sample in Float32 or packed signed 24-bit PCM.
     ///
-    /// This runs on the audio thread, so it looks at every fourth sample: a peak is not improved by
-    /// reading all of them, and four samples at 48 kHz is 0.08 ms of audio.
+    /// Scan every sample. A fixed stride through interleaved audio can skip an entire channel.
     private static func peak(of sampleBuffer: CMSampleBuffer) -> Float? {
         guard
             let description = CMSampleBufferGetFormatDescription(sampleBuffer),
@@ -132,8 +131,7 @@ final class AudioLevelMeter: @unchecked Sendable {
             && flags & kAudioFormatFlagIsPacked != 0
         guard float32 || packed24 else { return nil }
 
-        // The list is asked for its size first, because the buffers inside it are one per channel
-        // and a struct with room for one is not room for two.
+        // Planar audio needs room for a separate buffer per channel.
         var needed = 0
         guard
             CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
@@ -177,7 +175,7 @@ final class AudioLevelMeter: @unchecked Sendable {
             if packed24 {
                 let bytes = data.assumingMemoryBound(to: UInt8.self)
                 let count = Int(buffer.mDataByteSize) / 3
-                for index in stride(from: 0, to: count, by: 4) {
+                for index in 0..<count {
                     let offset = index * 3
                     // Align the sign bit with Int32's. Three byte loads also work unaligned
                     // and never read beyond the final sample.
@@ -189,13 +187,10 @@ final class AudioLevelMeter: @unchecked Sendable {
                 continue
             }
             let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-            guard count > 0 else { continue }
             let samples = data.assumingMemoryBound(to: Float.self)
-            var index = 0
-            while index < count {
+            for index in 0..<count {
                 let value = abs(samples[index])
                 if value > peak { peak = value }
-                index += 4
             }
         }
         return peak

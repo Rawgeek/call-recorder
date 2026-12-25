@@ -31,16 +31,17 @@ struct AudioLevelTests {
     private func makeBuffer(
         bytes: [UInt8],
         flags: AudioFormatFlags,
-        bitsPerChannel: UInt32
+        bitsPerChannel: UInt32,
+        channels: UInt32 = 1
     ) throws -> CMSampleBuffer {
         var description = AudioStreamBasicDescription(
             mSampleRate: 48_000,
             mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: flags,
-            mBytesPerPacket: bitsPerChannel / 8,
+            mBytesPerPacket: channels * (bitsPerChannel / 8),
             mFramesPerPacket: 1,
-            mBytesPerFrame: bitsPerChannel / 8,
-            mChannelsPerFrame: 1,
+            mBytesPerFrame: channels * (bitsPerChannel / 8),
+            mChannelsPerFrame: channels,
             mBitsPerChannel: bitsPerChannel,
             mReserved: 0
         )
@@ -153,6 +154,34 @@ struct AudioLevelTests {
 
         // Then: nothing was measured, so nothing is claimed.
         #expect(meter.silentSeconds() == nil)
+    }
+
+    @Test("Interleaved stereo with signal only on the right registers as speech")
+    func rightChannelOnly() throws {
+        let floats: [Float] = [0, 0.5, 0, -0.5]
+        let buffers = [
+            try makeBuffer(
+                bytes: floats.withUnsafeBytes { Array($0) },
+                flags: kAudioFormatFlagIsPacked | kAudioFormatFlagIsFloat,
+                bitsPerChannel: 32,
+                channels: 2
+            ),
+            try makeBuffer(
+                bytes: [0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0xC0],
+                flags: kAudioFormatFlagIsPacked | kAudioFormatFlagIsSignedInteger,
+                bitsPerChannel: 24,
+                channels: 2
+            ),
+        ]
+        let now = Date()
+        for buffer in buffers {
+            let meter = AudioLevelMeter()
+            meter.observe(peak: 0, at: now.addingTimeInterval(-10))
+            meter.observe(buffer, at: now)
+            #expect(meter.hasHeardSound)
+            #expect(meter.currentDecibels(now: now) == AudioLevels.decibels(peak: 0.5))
+            #expect(meter.silentSeconds(at: now) == 0)
+        }
     }
 
     @Test("packed 24-bit microphone samples distinguish silence and signed levels")
