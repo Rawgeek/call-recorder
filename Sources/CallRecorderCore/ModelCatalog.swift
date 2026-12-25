@@ -360,41 +360,6 @@ public enum ScreenshotResolution: String, CaseIterable, Codable, Identifiable, S
     }
 }
 
-/// The headroom a model run needs on top of the size of its files.
-///
-/// The size of the files covers the weights and the decoder. Everything else a run holds — audio
-/// buffers, ffmpeg, the app, the rest of the system — needs room beside it, and a Mac that only
-/// just fits the published number will swap hard.
-public enum ModelMemoryHeadroom {
-    public static let percent: Int64 = 30
-}
-
-/// How a model's memory need compares with the memory of the Mac it would run on.
-public enum ModelMemoryFit: Equatable, Sendable {
-    /// The published working set and the app's headroom both fit.
-    case comfortable
-    /// The working set fits and the headroom does not: the machine will swap under load.
-    case tight
-    /// Even the working set does not fit.
-    case insufficient
-}
-
-public extension SupportingModel {
-    /// The size of the files on disk plus the headroom every model run needs beside it.
-    ///
-    /// The weights of a model this size are paged in rather than copied, so the file size is the
-    /// right measure of what the run costs the machine, and the headroom covers the rest: audio
-    /// buffers, ffmpeg, the window.
-    var recommendedMemoryBytes: Int64 {
-        totalBytes * (100 + ModelMemoryHeadroom.percent) / 100
-    }
-
-    func memoryFit(inMemoryOf bytes: Int64) -> ModelMemoryFit {
-        if recommendedMemoryBytes <= bytes { return .comfortable }
-        return totalBytes <= bytes ? .tight : .insufficient
-    }
-}
-
 /// Sizes, stated the way the model host and the published model table state them.
 public enum ModelSizeLabel {
     /// File sizes in binary units: the same bytes the model table calls "466 MiB".
@@ -405,13 +370,6 @@ public enum ModelSizeLabel {
         if value >= gibibyte { return String(format: "%.1f GiB", value / gibibyte) }
         if value >= mebibyte { return String(format: "%.0f MiB", value / mebibyte) }
         return String(format: "%.0f KiB", value / 1024)
-    }
-
-    /// Memory in decimal units, which is how the published table states it.
-    public static func memory(bytes: Int64) -> String {
-        let value = Double(bytes)
-        if value >= 1_000_000_000 { return String(format: "%.1f GB", value / 1_000_000_000) }
-        return String(format: "%.0f MB", value / 1_000_000)
     }
 }
 

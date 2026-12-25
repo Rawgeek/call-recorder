@@ -179,7 +179,12 @@ def check_audio_decoder() -> dict:
         finally:
             reader.close()
         frames = int(stretch.shape[1])
-        crop, sample_rate = Audio(sample_rate=SAMPLING_RATE, mono="downmix").crop(
+        try:
+            audio_reader = Audio(sample_rate=SAMPLING_RATE, mono="downmix")
+        except TypeError:
+            # pyannote.audio 4.2+ removed the `mono` constructor argument and downmixes by default.
+            audio_reader = Audio(sample_rate=SAMPLING_RATE)
+        crop, sample_rate = audio_reader.crop(
             waveform_dictionary(stretch, uri="runtime-check"),
             Segment(0.0, CHUNK_SECONDS),
             mode="pad",

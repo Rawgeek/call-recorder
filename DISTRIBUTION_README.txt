@@ -3,7 +3,7 @@ Call Recorder 0.1.45
 Requirements
 - Apple silicon Mac running macOS 15 or newer.
 - Install local audio tools: brew install ffmpeg
-- Install Python 3.10 through 3.14 (brew install python@3.14, or python.org). The app uses it
+- Install Python 3.11 through 3.15 (brew install python3, or python.org). The app uses it
   once to build the environment the transcription model runs in, beside the app's own models.
 
 Setup
@@ -12,7 +12,7 @@ Setup
 3. Allow Microphone and Screen & System Audio Recording when macOS asks.
 4. Open Settings > Models. Under Speech, press Set Up beside the speech runtime, then download the
    transcription model (GigaAM Multilingual v2, 1.5 GiB). The runtime is a Python environment
-   built from Python 3.10 through 3.14 on this Mac (`mlx`, `sentencepiece`, and `numpy`); both
+   built from Python 3.11 through 3.15 on this Mac (`mlx`, `sentencepiece`, and `numpy`); both
    halves run locally, and a call waits for whichever half is missing. The indexer runtime, about
    36 MB, is fetched the same way. Upgrading from a Qwen3-ASR build keeps old transcripts intact
    and leaves the previous weights under ~/Library/Application Support/CallRecorder/models so you

@@ -46,30 +46,6 @@ except Exception as error:  # noqa: BLE001 - reported, not swallowed
     mx = None
     np = None
 
-SUPPORTED_LANGUAGES: tuple[str, ...] = (
-    "ru",
-    "en",
-    "kk",
-    "ky",
-    "uz",
-    "be",
-    "fr",
-    "es",
-    "ba",
-    "ka",
-    "hy",
-    "ro",
-    "tk",
-    "az",
-    "tg",
-    "de",
-    "it",
-    "nl",
-    "pl",
-    "pt",
-    "tt",
-)
-
 #: Share of one repeated word above which an answer is read as a loop rather than as speech.
 REPEAT_SHARE_LIMIT = 0.25
 
@@ -104,11 +80,6 @@ def parse_args() -> argparse.Namespace:
         help="Compute precision for the encoder and RNN-T decoder (language layers stay FP32).",
     )
     parser.add_argument(
-        "--hotwords",
-        default="",
-        help="Accepted for CLI compatibility; post-decode glossary correction runs in the app.",
-    )
-    parser.add_argument(
         "--self-check",
         action="store_true",
         help="Answer the loop and language questions for the built-in examples, without a model",
@@ -121,7 +92,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def resolve_language(requested: str) -> str:
+def resolve_language(requested: str, supported_languages: tuple[str, ...]) -> str:
     """Normalize a requested language tag for GigaAM-Multilingual-v2, falling back to auto."""
     cleaned = (requested or "").strip().lower()
     if cleaned in ("", "auto", "unknown"):
@@ -129,7 +100,7 @@ def resolve_language(requested: str) -> str:
     parts = [part.strip() for part in cleaned.split("-") if part.strip()]
     if not parts:
         return "auto"
-    supported = set(SUPPORTED_LANGUAGES)
+    supported = set(supported_languages)
     if all(part in supported for part in parts):
         unique_ordered = list(dict.fromkeys(parts))
         return "-".join(unique_ordered)
@@ -412,6 +383,7 @@ def main() -> int:
         return 2
     try:
         from gigaam_mlx import (
+            MULTILINGUAL_V2_LANGUAGES,
             SAMPLE_RATE,
             WIN_LENGTH,
             compute_frame_shift,
@@ -430,7 +402,7 @@ def main() -> int:
         print(f"the model folder is incomplete: {args.model}", file=sys.stderr)
         return 3
 
-    resolved_language = resolve_language(args.language)
+    resolved_language = resolve_language(args.language, MULTILINGUAL_V2_LANGUAGES)
     model, tokenizer = load_local_multilingual_model(
         str(model_dir),
         dtype=args.dtype,

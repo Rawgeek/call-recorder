@@ -23,9 +23,9 @@ keyword and by meaning. Codex can search and curate the library through a built-
    GigaAM Multilingual v2 (1.5 GiB). A call waits for whichever half is missing.
 5. Optional: open Settings -> Participants and add the people you meet with.
 
-Requires `ffmpeg` from Homebrew and Python 3.10 through 3.14:
+Requires `ffmpeg` from Homebrew and Python 3.11 through 3.15:
 
 ```sh
-brew install ffmpeg python@3.14
+brew install ffmpeg python3
 ```
 

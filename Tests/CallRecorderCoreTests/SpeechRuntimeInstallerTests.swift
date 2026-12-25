@@ -86,7 +86,7 @@ struct SpeechRuntimeInstallerTests {
         }
         let calls = try String(contentsOf: log, encoding: .utf8)
         #expect(!calls.contains("ensurepip"))
-        #expect(calls.contains("-m pip install mlx==0.32.2 sentencepiece==0.2.3 numpy>=1.26,<3"))
+        #expect(calls.contains("-m pip install mlx==0.33.0 sentencepiece==0.2.3 numpy>=1.26,<3"))
         #expect(!calls.contains("--upgrade mlx=="))
     }
 
@@ -108,7 +108,7 @@ struct SpeechRuntimeInstallerTests {
         // environment gets.
         let bootstrapIndex = try #require(lines.firstIndex(of: "-m ensurepip --upgrade"))
         let installIndex = try #require(
-            lines.firstIndex(of: "-m pip install mlx==0.32.2 sentencepiece==0.2.3 numpy>=1.26,<3")
+            lines.firstIndex(of: "-m pip install mlx==0.33.0 sentencepiece==0.2.3 numpy>=1.26,<3")
         )
         #expect(bootstrapIndex < installIndex)
     }
@@ -148,5 +148,88 @@ struct SpeechRuntimeInstallerTests {
 
         #expect(SpeechRuntimeInstaller.hasPip(python: withPip))
         #expect(!SpeechRuntimeInstaller.hasPip(python: withoutPip))
+    }
+
+    @Test("rebuilding an outdated managed environment swaps atomically and removes the backup")
+    func replaceManagedEnvironmentSucceedsAndCleansBackup() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let envDir = root.appending(path: "python", directoryHint: .isDirectory)
+        let binDir = envDir.appending(path: "bin", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let python = binDir.appending(path: "python3")
+        let marker = envDir.appending(path: "marker.txt")
+        try "old-3.10".write(to: marker, atomically: true, encoding: .utf8)
+
+        let outcome = SpeechRuntimeInstaller.replaceManagedEnvironment(
+            python: python,
+            base: URL(filePath: "/opt/homebrew/bin/python3.15"),
+            onLine: { _ in },
+            create: { targetPython, _, _ in
+                let targetEnv = targetPython.deletingLastPathComponent().deletingLastPathComponent()
+                try? FileManager.default.createDirectory(
+                    at: targetPython.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try? "new-3.15".write(
+                    to: targetEnv.appending(path: "marker.txt"),
+                    atomically: true,
+                    encoding: .utf8
+                )
+                return .success
+            },
+            installPackages: { _, _ in .success },
+            verify: { _ in .ready }
+        )
+
+        guard case .success = outcome else {
+            Issue.record("expected rebuild to succeed, got \(outcome)")
+            return
+        }
+        #expect(try String(contentsOf: marker, encoding: .utf8) == "new-3.15")
+        let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(entries == ["python"])
+    }
+
+    @Test("a failed managed rebuild restores the original environment untouched")
+    func replaceManagedEnvironmentRollsBackOnFailure() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let envDir = root.appending(path: "python", directoryHint: .isDirectory)
+        let binDir = envDir.appending(path: "bin", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let python = binDir.appending(path: "python3")
+        let marker = envDir.appending(path: "marker.txt")
+        try "old-3.10".write(to: marker, atomically: true, encoding: .utf8)
+
+        let outcome = SpeechRuntimeInstaller.replaceManagedEnvironment(
+            python: python,
+            base: URL(filePath: "/opt/homebrew/bin/python3.15"),
+            onLine: { _ in },
+            create: { targetPython, _, _ in
+                let targetEnv = targetPython.deletingLastPathComponent().deletingLastPathComponent()
+                try? FileManager.default.createDirectory(
+                    at: targetPython.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try? "partial-new".write(
+                    to: targetEnv.appending(path: "marker.txt"),
+                    atomically: true,
+                    encoding: .utf8
+                )
+                return .success
+            },
+            installPackages: { _, _ in .failure("pip network failure") },
+            verify: { _ in .ready }
+        )
+
+        guard case .failure(let message) = outcome else {
+            Issue.record("expected rebuild to fail and roll back")
+            return
+        }
+        #expect(message.contains("pip network failure"))
+        #expect(try String(contentsOf: marker, encoding: .utf8) == "old-3.10")
+        let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(entries == ["python"])
     }
 }

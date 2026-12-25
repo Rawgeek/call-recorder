@@ -3,7 +3,7 @@
 ## Requirements
 
 - Apple silicon Mac, macOS 15 (Sequoia) or newer.
-- Homebrew packages: `ffmpeg`, and Python 3.10 through 3.14 (`python@3.14`). The app uses the
+- Homebrew packages: `ffmpeg`, and Python 3.11 through 3.15 (`python3`). The app uses the
   Python once to build the environment the transcription model runs in.
 - Optional, for speaker labels: that same environment holding `pyannote.audio`, `librosa`, and
   transformers 5.18, plus the local speaker models.
@@ -24,7 +24,7 @@
 ## From source
 
 ```sh
-brew install ffmpeg python@3.14 bun
+brew install ffmpeg python3 bun
 git clone https://github.com/Rawgeek/call-recorder.git
 cd call-recorder
 swift build -c release

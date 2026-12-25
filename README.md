@@ -112,9 +112,8 @@ when Remote endpoint is chosen in Settings, Models, Speech reader.
 
 - Apple silicon Mac running macOS 15 (Sequoia) or newer.
 - [Homebrew](https://brew.sh) package: `ffmpeg` (capture and conversion).
-- Python 3.10 through 3.14, which the app uses once to build the environment the transcription
-  model runs in (Python 3.15 is not yet supported by the pinned MLX wheel). A Homebrew Python is
-  the usual one: `brew install python@3.14`.
+- Python 3.11 through 3.15, which the app uses once to build the environment the transcription
+  model runs in. A Homebrew Python is the usual one: `brew install python3`.
 - Optional, for speaker labels: a local Python environment with `pyannote.audio`, `librosa` and
   transformers 5.18. The transcription model runs in the same environment when one is chosen.
 
