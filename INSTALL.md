@@ -1,7 +1,7 @@
 # Call Recorder 0.1.45 — install, features, and Codex MCP
 
 Call Recorder is a local macOS menu-bar app for meetings and calls. It records both sides
-of a call, transcribes them with Qwen3-ASR on this Mac or with a speech endpoint you choose,
+of a call, transcribes them with GigaAM Multilingual v2 on this Mac or with a speech endpoint you choose,
 labels who spoke, and indexes every transcript so Codex can search it later. Audio, transcripts,
 and voice profiles stay on the machine unless Remote endpoint is chosen in Settings, Models,
 Speech reader.
@@ -14,19 +14,21 @@ Speech reader.
   /v1/audio/transcriptions endpoint. The token is kept in the Keychain, Test connection reports
   the endpoint's real answer, a failed endpoint falls back to the local model, and the pane says
   plainly that remote reading uploads the audio.
-- Calls are read by Qwen3-ASR 1.7B, at eight bits, on MLX. It reads Russian and English in one
-  pass, including a call that mixes them, and it keeps every participant name: on a seventy-minute
-  Russian call with English product names it answered 8,547 words and covered the whole recording.
+- Local calls are read by GigaAM Multilingual v2 (771M, FP16, MLX). It reads Russian, English,
+  and Russian + English code-switching in one pass with word-level timestamps.
 - The model and the runtime it needs are one card in **Settings > Models**. The runtime is a
-  Python environment the app keeps beside its models and builds from the Python already on the
-  Mac, then installs `mlx` and `mlx-audio` into at pinned versions. Both halves are downloads.
-- A recording is read in pieces of fifteen seconds, so a long call cannot be cut short by a token
-  budget. A piece that loops instead of speaking is read again through a narrower window, and one
-  that loops twice is dropped rather than written down.
+  Python environment the app keeps beside its models and builds from Python 3.10 through 3.14 on
+  this Mac, then installs pinned `mlx` and `sentencepiece` plus compatible `numpy`. Both halves are
+  downloads. Upgrading from a Qwen3-ASR build downloads the new 1.5 GiB model and keeps existing
+  transcript metadata; you can remove the old folder under
+  `~/Library/Application Support/CallRecorder/models/mlx-community/Qwen3-ASR-1.7B-8bit` once ready.
+- A recording is split on quiet boundaries into pieces of up to twenty seconds, so a long call
+  cannot be cut short by a token budget. A piece that fails or loops is read again as both halves,
+  and one that loops twice is dropped rather than written down.
 - The live transcript, the running summary, the quick chat, and the post-call brief are gone, and
   with them whisper.cpp, the Silero filter, the Parakeet engine, and the brief model.
-- The vocabulary is sent as a list of words the reader can weight rather than as a prompt trimmed
-  to a character budget, and the Vocabulary pane says how many saved terms are sent.
+- Vocabulary terms correct the saved transcript after transcription. When Remote endpoint is chosen,
+  participant names and the top saved terms are also sent as prompt hints.
 
 The app draws its surfaces with Liquid Glass on macOS 26 and falls back to system
 materials on macOS 15. No third-party design dependency is used.
@@ -37,10 +39,10 @@ materials on macOS 15. No third-party design dependency is used.
 
 - Apple silicon Mac running macOS 15 (Sequoia) or newer.
 - Local audio tools: brew install ffmpeg
-- Python 3.10 or newer, which the app uses once to build the environment the transcription model
-  runs in: brew install python3, or the installer from python.org. The app finds it in
-  /opt/homebrew/bin, /usr/local/bin, or /usr/bin, and the first one that is new enough is the one
-  it uses. /usr/bin/python3 on macOS is older than 3.10, so a Python has to be installed.
+- Python 3.10 through 3.14, which the app uses once to build the environment the transcription
+  model runs in: brew install python@3.14, or the installer from python.org. The app finds
+  compatible versions in /opt/homebrew/bin, /usr/local/bin, or /usr/bin. /usr/bin/python3 on macOS
+  is older than 3.10, and Python 3.15 is not yet supported by the pinned MLX wheel.
 - Optional, for speaker labels: a local Python environment with pyannote.audio (step 5).
 
 ## 2. Install the compiled app
@@ -54,9 +56,9 @@ materials on macOS 15. No third-party design dependency is used.
    capture is what records the other side of the call.
 5. Open the menu-bar icon -> Settings:
    - Models: press Set Up beside the speech runtime, then download the transcription model
-     (Qwen3-ASR 1.7B, 2.3 GB). Setting the runtime up uses the Python on this Mac, makes an
-     environment beside the models, and fetches the two packages the model runs on, about a
-     gigabyte. Everything runs locally. A call waits for whichever half is missing, and the row
+     (GigaAM Multilingual v2, 1.5 GiB). Setting the runtime up uses Python 3.10 through 3.14 on
+     this Mac, makes an environment beside the models, and fetches `mlx`, `sentencepiece`, and
+     `numpy`. Everything runs locally. A call waits for whichever half is missing, and the row
      says which one it is. Speech reader below it can send each track to an OpenAI-compatible
      endpoint instead; the pane says that this uploads the audio.
    - General: choose the recording microphone (for example MacBook Pro Microphone), the
@@ -111,9 +113,10 @@ matched against, and the app learns that profile when you confirm a name. All of
 
    The environment chosen here is also the one the transcription model runs in, so it needs the
    transcription packages as well. Settings > Models shows a Speech runtime row: if it says the
-   modules are missing, press Install and the two pinned packages are added to this environment.
-   Choosing the environment after the runtime was set up works the other way round, and the row
-   says the same thing.
+   modules are missing, press Install and the speech packages (pinned `mlx` and `sentencepiece`,
+   plus compatible `numpy`) are added to this environment without upgrading an already-compatible
+   `numpy`. Choosing the environment after the runtime was set up works the other way round, and
+   the row says the same thing.
 
 Without this step the app still transcribes everything, with speakers shown as Speaker 1,
 Speaker 2, and so on.
@@ -157,9 +160,9 @@ search. It is a download from Settings > Models, and search finds passages by ke
 arrives.
 
 The speech runtime is tracked as well, though it is not a model file: Settings > Models reports
-whether the two packages are importable and whether they are the versions this build reads with.
-A package that has been replaced since reports its own versions and offers to put the pinned ones
-back, because what the library answers is what a transcript is built from.
+whether the pinned packages are importable and match the versions this build reads with. A package
+that has been replaced since reports its own versions and offers to put the pinned ones back,
+because what the library answers is what a transcript is built from.
 
 If the local embedding model changes, the vectors stored for existing transcripts are no longer
 comparable with new query vectors. Search only ranks vectors produced by the model in use, and
@@ -170,11 +173,11 @@ re-indexing rebuilds them. Keyword search is unaffected throughout.
 
 - Vocabulary: add names and terms the transcriber mistranscribes, with the words it uses instead
   (a product name heard as a similar-sounding word, for example). Both the preferred spelling
-  and the wrong ones correct the saved text, and the glossary can be edited from Codex over MCP.
-  The names on the call and the terms used most are sent with the audio, up to sixty words.
-- The reader detects the language per call, so Russian and English calls are both fine, including
-  a call that mixes them. Naming the language in Settings > Models holds the reader to that
-  language's script when two readings are close.
+  and the wrong ones correct the saved text after transcription, and the glossary can be edited
+  from Codex over MCP. When Remote endpoint is chosen, participant names and the terms used most
+  are also sent as prompt hints, up to sixty words.
+- Leave Language on Automatic, or pick Russian + English (`ru-en`) for mixed Russian and English
+  calls, or pin a single language in Settings > Models.
 - Recovery: if something fails, copy the error details from the menu, or use
   Settings -> Recovery to check the database, take a backup, restore working files, retry
   a failed call, or export a redacted diagnostics bundle.
@@ -262,7 +265,7 @@ Biome checks.
 | --- | --- |
 | ffmpeg and ffprobe are required | brew install ffmpeg, then restart the app. |
 | No transcript after a call | Settings -> Models: set up the speech runtime if the row asks for it, and download the transcription model if it says Not installed. Both halves are needed, and the row says which one is missing. |
-| "No Python 3.10 or newer was found on this Mac" | Install Python (brew install python3, or python.org), then press Set Up again. |
+| "No compatible Python (3.10 to 3.14) was found on this Mac" | Install Python 3.14 (brew install python@3.14, or python.org), then press Set Up again. |
 | "Other versions" beside the speech runtime | A package in the environment is not the version this build reads with. Press Reinstall; the pinned versions are put back. |
 | A call was read but the words stop partway | Retry the call from Settings -> Recovery. If it happens again, export diagnostics: the reader names the pieces it dropped in the log. |
 | Transcript saved, speakers unnamed | Speaker detection failed or was never set up. Open Review Speakers and retry; the audio is retained until speakers are reviewed. |

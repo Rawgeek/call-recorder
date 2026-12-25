@@ -4,17 +4,17 @@ import Observation
 
 /// What the speech runtime needs from a Python environment, and where it looks for one.
 enum SpeechRuntimeRequirement {
-    /// The modules the transcription script imports.
-    static let modules = ["mlx", "mlx_audio"]
+    /// The modules the transcription script imports from the Python environment.
+    ///
+    /// The GigaAM inference code itself is vendored inside the app bundle, so the environment only
+    /// needs MLX, NumPy, and SentencePiece.
+    static let modules = ["mlx", "numpy", "sentencepiece"]
     /// What pip is asked for when they are missing, pinned to the versions this app was tested
     /// against.
     ///
-    /// The script calls into `mlx_audio` for the model, the audio, and the pieces it answers with,
-    /// and that library is under active development: its token budget is what lost a long call its
-    /// second half before this app read the audio in pieces of its own. A version that changes the
-    /// shape of an answer would change what a transcript says without this app changing at all, so
-    /// the versions are pinned here and move when the app does.
-    static let packages = ["mlx==0.32.2", "mlx-audio==0.5.6"]
+    /// MLX and SentencePiece are pinned to exact releases; NumPy stays on a compatible range so
+    /// shared speaker environments on Python 3.10 through 3.14 are neither broken nor downgraded.
+    static let packages = ["mlx==0.32.2", "sentencepiece==0.2.3", "numpy>=1.26,<3"]
 
     /// The versions those pins name, keyed by distribution name.
     ///
@@ -73,20 +73,33 @@ enum SpeechRuntimeRequirement {
 /// newer, which is what mlx and its audio library ask for; a Mac's own /usr/bin/python3 is older
 /// than that, so the candidates are tried in order and the first that answers is the one used.
 enum SpeechEnvironmentInterpreter {
-    /// The interpreters to try, in the order they are preferred: a Homebrew Python first, because
-    /// it is the one a person on this app's requirements list already installed.
+    /// The interpreters to try, in the order they are preferred: versioned Homebrew Pythons first
+    /// so a Mac whose unversioned `python3` has moved past the highest wheel-supported CPython
+    /// release still finds a compatible interpreter.
     static let candidates = [
+        "/opt/homebrew/bin/python3.14",
+        "/opt/homebrew/bin/python3.13",
+        "/opt/homebrew/bin/python3.12",
+        "/opt/homebrew/bin/python3.11",
+        "/opt/homebrew/bin/python3.10",
         "/opt/homebrew/bin/python3",
+        "/usr/local/bin/python3.14",
+        "/usr/local/bin/python3.13",
+        "/usr/local/bin/python3.12",
+        "/usr/local/bin/python3.11",
+        "/usr/local/bin/python3.10",
         "/usr/local/bin/python3",
         "/usr/bin/python3",
     ]
 
     /// The oldest interpreter the packages are published for.
     static let minimumVersion = (major: 3, minor: 10)
+    /// The first interpreter version without published `mlx==0.32.2` wheels.
+    static let exclusiveMaximumVersion = (major: 3, minor: 15)
 
-    /// The first interpreter that is here and new enough, or nil when none is.
+    /// The first interpreter that is here and within the supported version range, or nil.
     ///
-    /// `probe` answers whether a named interpreter is new enough, so the search can be checked
+    /// `probe` answers whether a named interpreter is compatible, so the search can be checked
     /// without a Mac holding every version.
     static func base(
         candidates: [String] = SpeechEnvironmentInterpreter.candidates,
@@ -101,10 +114,12 @@ enum SpeechEnvironmentInterpreter {
         return nil
     }
 
-    /// Whether the interpreter reports a version the packages can be installed into.
+    /// Whether the interpreter reports a version with published wheels for the pinned packages.
     static func isNewEnough(_ python: URL) -> Bool {
         let script =
-            "import sys; print(sys.version_info >= (\(minimumVersion.major), \(minimumVersion.minor)))"
+            "import sys; v = sys.version_info[:2]; "
+            + "print((\(minimumVersion.major), \(minimumVersion.minor)) <= v "
+            + "< (\(exclusiveMaximumVersion.major), \(exclusiveMaximumVersion.minor)))"
         guard
             let outcome = try? ProcessRunner.run(executable: python, arguments: ["-c", script]),
             outcome.exitCode == 0
@@ -116,7 +131,7 @@ enum SpeechEnvironmentInterpreter {
 /// The Python environment the transcription model runs in.
 ///
 /// The published weights run on MLX, which is a Python library rather than something this app can
-/// link, so the app keeps an interpreter and two packages beside its models. The row that reports
+/// link, so the app keeps an interpreter and its pinned packages beside its models. The row that reports
 /// this is the one place a person is told what is missing and given the button that fetches it:
 /// the packages are a few hundred megabytes, and installing them without being asked would be a
 /// download nobody agreed to.
@@ -300,11 +315,14 @@ final class SpeechRuntime {
 
     /// What a person is told when the app has no interpreter to install into.
     nonisolated static func missingInterpreterMessage(canBuild: Bool) -> String {
-        canBuild
+        let maxMinor = SpeechEnvironmentInterpreter.exclusiveMaximumVersion.minor - 1
+        return canBuild
             ? "No Python \(SpeechEnvironmentInterpreter.minimumVersion.major)."
-                + "\(SpeechEnvironmentInterpreter.minimumVersion.minor) or newer was found on this "
-                + "Mac, and the transcription model needs one. Install Python from python.org or "
-                + "with Homebrew, then try again."
+                + "\(SpeechEnvironmentInterpreter.minimumVersion.minor)–"
+                + "\(SpeechEnvironmentInterpreter.exclusiveMaximumVersion.major).\(maxMinor) "
+                + "was found on this Mac, and the transcription model needs one. Install Python "
+                + "from python.org or with Homebrew (for example `brew install python@3.14`), then "
+                + "try again."
             : "The Python environment chosen in Speaker setup is not there. Choose another in "
                 + "Review Speakers, Speaker setup."
     }
@@ -440,7 +458,10 @@ enum SpeechRuntimeInstaller {
         }
         let process = Process()
         process.executableURL = python
-        process.arguments = ["-m", "pip", "install", "--upgrade"] + SpeechRuntimeRequirement.packages
+        // Omit --upgrade so an existing compatible NumPy installation (for example in a shared
+        // speaker environment using Numba/librosa) is left untouched, while exact == pins for
+        // mlx and sentencepiece still enforce their tested versions.
+        process.arguments = ["-m", "pip", "install"] + SpeechRuntimeRequirement.packages
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe

@@ -90,10 +90,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var transcriptionLanguage: String
     /// Which reader turns a recording into words.
     ///
-    /// Local keeps the audio on this Mac and runs Qwen3-ASR through the Python environment. Remote
-    /// sends each track to an OpenAI-compatible endpoint, which is a deliberate exception to the
-    /// app's local-only rule and the reason the choice says so in the pane. A Mac that has never
-    /// been offered the choice keeps the reader it shipped with.
+    /// Local keeps the audio on this Mac and runs GigaAM Multilingual v2 through the Python
+    /// environment. Remote sends each track to an OpenAI-compatible endpoint, which is a
+    /// deliberate exception to the app's local-only rule and the reason the choice says so in the
+    /// pane. A Mac that has never been offered the choice keeps the reader it shipped with.
     public var speechReader: SpeechReaderChoice
     /// Where the remote reader posts a recording, without the request path.
     ///

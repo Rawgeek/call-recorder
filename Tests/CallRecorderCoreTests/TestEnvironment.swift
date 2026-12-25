@@ -51,12 +51,19 @@ enum TestEnvironment {
     /// the app itself covers the same path where it runs.
     static let canCaptureMicrophone = canRunSpeakerScript && hasMicrophoneInput
     /// The app's own Application Support folder, where models are installed.
-    static let applicationDirectory = FileManager.default
-        .homeDirectoryForCurrentUser
-        .appending(
-            path: "Library/Application Support/CallRecorder",
-            directoryHint: .isDirectory
-        )
+    static let applicationDirectory: URL = {
+        if let override = ProcessInfo.processInfo.environment[
+            "CALL_RECORDER_TEST_APPLICATION_DIRECTORY"
+        ], !override.isEmpty {
+            return URL(filePath: override, directoryHint: .isDirectory)
+        }
+        return FileManager.default
+            .homeDirectoryForCurrentUser
+            .appending(
+                path: "Library/Application Support/CallRecorder",
+                directoryHint: .isDirectory
+            )
+    }()
     /// The Python environment the app runs the transcription model in.
     static let speechRuntimePython: URL? = {
         guard let python = SpeechRuntimeRequirement.python(applicationDirectory: applicationDirectory),
@@ -71,7 +78,7 @@ enum TestEnvironment {
     }()
     /// The transcription model as the app installs it: the revision folder holding a config.
     static let transcriptionModel: URL? = {
-        guard let model = SupportingModel.catalog.first(where: { $0.id == SupportingModel.qwen3ASRID })
+        guard let model = SupportingModel.catalog.first(where: { $0.id == SupportingModel.speechModelID })
         else { return nil }
         let root = model.repositoryDirectory(in: applicationDirectory)
         let revisions = (try? FileManager.default.contentsOfDirectory(
@@ -80,6 +87,8 @@ enum TestEnvironment {
         )) ?? []
         return revisions.first {
             FileManager.default.fileExists(atPath: $0.appending(path: "config.json").path)
+                && FileManager.default.fileExists(atPath: $0.appending(path: "weights.safetensors").path)
+                && FileManager.default.fileExists(atPath: $0.appending(path: "tokenizer.model").path)
         }
     }()
     /// The speech synthesiser macOS ships. The engine suite uses it to make audio worth reading,

@@ -72,22 +72,19 @@ public struct SupportingModel: Codable, Hashable, Identifiable, Sendable {
 
     public static let embeddingGemmaID = "embeddinggemma"
 
-    /// The model every recording is read with.
+    /// The model every local recording is read with.
     ///
-    /// Qwen3-ASR 1.7B at eight bits, run by MLX. Measured on this Mac on a seventy-minute Russian
-    /// call: 8,547 words over the whole recording in 6.3 minutes through the app's own path -- the
-    /// conversion to 16 kHz mono, then 359 pieces -- where the Neural Engine model that read it
-    /// before answered about eight thousand words and whisper.cpp six and a half thousand for the
-    /// same file, and where the library's own long-audio path lost the second half of the call to a
-    /// token budget. The eight-bit copy is the one whose answers held every participant name.
-    public static let qwen3ASRID = "qwen3-asr-1.7b-8bit"
+    /// GigaAM Multilingual v2 (771M active MLX params, FP16 encoder/decoder with FP32 language
+    /// conditioning) reads 21 languages including Russian and English, supports explicit `"ru-en"`
+    /// code-switching, and runs offline on Apple MLX with vendored MIT inference code.
+    public static let speechModelID = "gigaam-multilingual-v2-mlx"
 
     /// The folder the transcription model is read from.
     ///
     /// A revision is written into the path, so a model that was updated while a call was being
     /// read does not pull the files out from under the run.
-    public static func qwenModel(in applicationDirectory: URL, revision: String? = nil) -> URL {
-        guard let model = catalog.first(where: { $0.id == qwen3ASRID }) else {
+    public static func speechModel(in applicationDirectory: URL, revision: String? = nil) -> URL {
+        guard let model = catalog.first(where: { $0.id == speechModelID }) else {
             return applicationDirectory.appending(path: "models", directoryHint: .isDirectory)
         }
         return model.directory(in: applicationDirectory, revision: revision)
@@ -101,7 +98,7 @@ public struct SupportingModel: Codable, Hashable, Identifiable, Sendable {
     /// a message.
     public static let installedMarkerName = "installed.json"
 
-    /// The models this build needs beyond the transcription model.
+    /// The models this build needs.
     ///
     /// The hashes and the sizes are the bytes the host serves at the revision named here. The
     /// small files are hashed by this build rather than quoted from the host, because the host
@@ -109,59 +106,29 @@ public struct SupportingModel: Codable, Hashable, Identifiable, Sendable {
     /// here is the same guarantee: a substituted file is refused instead of installed.
     public static let catalog: [SupportingModel] = [
         SupportingModel(
-            id: qwen3ASRID,
-            displayName: "Qwen3-ASR 1.7B",
-            detail: "Reads a recording into words in Russian and English, including a call that "
-                + "mixes them, and names the language it found. Downloaded once, then used offline.",
-            repository: "mlx-community/Qwen3-ASR-1.7B-8bit",
-            revision: "a8379a2e2f9e313c9292cdf1af4055ab56d50d55",
+            id: speechModelID,
+            displayName: "GigaAM Multilingual v2",
+            detail: "Reads a recording into words in Russian, English, and 19 other languages, "
+                + "including mixed Russian-English calls. Downloaded once, then used offline.",
+            repository: "aystream/GigaAM-Multilingual-v2-mlx",
+            revision: "7b1658a966fe1d448d7545dc4270b81835629b78",
             installPath: "models",
-            versionLabel: "1.7B, 8-bit, MLX",
+            versionLabel: "771M, FP16, MLX",
             files: [
                 SupportingModelFile(
-                    path: "chat_template.json",
-                    bytes: 1161,
-                    sha256: "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff"
-                ),
-                SupportingModelFile(
                     path: "config.json",
-                    bytes: 7188,
-                    sha256: "1b76b3b6c655fc54595da025f7a96474ad9fa86363303fbdd61a7d8483ccfaf7"
+                    bytes: 1_802,
+                    sha256: "60b3671d6327906b261d7b6e3bc448c40a0b9d77863842ffce34b4a799617978"
                 ),
                 SupportingModelFile(
-                    path: "generation_config.json",
-                    bytes: 142,
-                    sha256: "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c"
+                    path: "tokenizer.model",
+                    bytes: 54_214,
+                    sha256: "3b049685e51a893350452f31613b47f4bd7640857f53facdf32266de82df3c0a"
                 ),
                 SupportingModelFile(
-                    path: "merges.txt",
-                    bytes: 1671853,
-                    sha256: "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
-                ),
-                SupportingModelFile(
-                    path: "model.safetensors.index.json",
-                    bytes: 78968,
-                    sha256: "0a5d0ec11188602242ff81a9969883d0fdeb98cd5d85cd1413089d897c201af5"
-                ),
-                SupportingModelFile(
-                    path: "model.safetensors",
-                    bytes: 2463307541,
-                    sha256: "bf304b009cc7eca79283056f787b44c952d24ac22cec787b39732bba3c23c13c"
-                ),
-                SupportingModelFile(
-                    path: "preprocessor_config.json",
-                    bytes: 330,
-                    sha256: "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d"
-                ),
-                SupportingModelFile(
-                    path: "tokenizer_config.json",
-                    bytes: 12487,
-                    sha256: "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"
-                ),
-                SupportingModelFile(
-                    path: "vocab.json",
-                    bytes: 2776833,
-                    sha256: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+                    path: "weights.safetensors",
+                    bytes: 1_559_379_360,
+                    sha256: "dbbd4a37cdf0d4735bd06f9342012c9d714e2c73bbe38a0809f73b39e1ad6f56"
                 ),
             ]
         ),

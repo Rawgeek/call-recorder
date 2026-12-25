@@ -59,7 +59,7 @@ struct TranscriberTests {
         let transcript = try await Transcriber(engine: reader).transcribe(
             callID: CallID(rawValue: UUID()),
             audio: directory.appending(path: "call.m4a"),
-            modelID: "Qwen3-ASR 1.7B",
+            modelID: LocalSpeechEngine.readerName,
             participants: [],
             glossary: [],
             directory: directory
@@ -73,7 +73,7 @@ struct TranscriberTests {
             NormalizedTranscript.self,
             from: Data(contentsOf: directory.appending(path: "transcript.json"))
         )
-        #expect(document.model == "Qwen3-ASR 1.7B")
+        #expect(document.model == LocalSpeechEngine.readerName)
         #expect(document.segments.contains { $0.source == .microphone })
         #expect(FileManager.default.fileExists(atPath: directory.appending(path: "transcript.md").path))
     }
@@ -97,7 +97,7 @@ struct TranscriberTests {
         let transcript = try await Transcriber(engine: reader).transcribe(
             callID: CallID(rawValue: UUID()),
             audio: directory.appending(path: "call.m4a"),
-            modelID: "Qwen3-ASR 1.7B",
+            modelID: LocalSpeechEngine.readerName,
             participants: [],
             glossary: [],
             directory: directory
@@ -129,7 +129,7 @@ struct TranscriberTests {
         _ = try await Transcriber(engine: reader).transcribe(
             callID: CallID(rawValue: UUID()),
             audio: directory.appending(path: "call.m4a"),
-            modelID: "Qwen3-ASR 1.7B",
+            modelID: LocalSpeechEngine.readerName,
             participants: [],
             glossary: [term],
             directory: directory
@@ -156,7 +156,7 @@ struct TranscriberTests {
             try await Transcriber(engine: reader).transcribe(
                 callID: CallID(rawValue: UUID()),
                 audio: directory.appending(path: "call.m4a"),
-                modelID: "Qwen3-ASR 1.7B",
+                modelID: LocalSpeechEngine.readerName,
                 participants: [],
                 glossary: [],
                 directory: directory
@@ -171,13 +171,13 @@ struct TranscriberTests {
     func failedReadingWritesNothing() async throws {
         let directory = try makeCallDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let reader = FakeReader(answers: [:], failure: QwenEngineError.runtimeMissing)
+        let reader = FakeReader(answers: [:], failure: LocalSpeechEngineError.runtimeMissing)
 
         await #expect(throws: (any Error).self) {
             try await Transcriber(engine: reader).transcribe(
                 callID: CallID(rawValue: UUID()),
                 audio: directory.appending(path: "call.m4a"),
-                modelID: "Qwen3-ASR 1.7B",
+                modelID: LocalSpeechEngine.readerName,
                 participants: [],
                 glossary: [],
                 directory: directory
@@ -208,13 +208,15 @@ struct TranscriberTests {
         let transcript = try await Transcriber(engine: FakeReader(answers: [:])).transcribe(
             callID: callID,
             audio: directory.appending(path: "call.m4a"),
-            modelID: "Qwen3-ASR 1.7B",
+            modelID: LocalSpeechEngine.readerName,
             participants: [],
             glossary: [],
             directory: directory
         )
 
         #expect(transcript.text.contains("Уже прочитано"))
+        // Historical transcripts preserve the reader metadata written when they were transcribed.
+        #expect(transcript.model == "Qwen3-ASR 1.7B")
     }
 
     @Test("the names and terms given to the reader lead with the people on the call")
@@ -234,5 +236,37 @@ struct TranscriberTests {
         #expect(hotwords.contains("Elizaveta"))
         #expect(hotwords.contains("Globex"))
         #expect(hotwords.count == Set(hotwords.map { $0.lowercased() }).count)
+    }
+
+    @Test("post-decode glossary correction rewrites aliased participant names")
+    func glossaryCorrectsParticipantAliases() async throws {
+        let directory = try makeCallDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = FakeReader(answers: [
+            "system.m4a": [
+                TranscriptSegment(startMs: 0, endMs: 3_000, text: "Аркадий и Стасик проверили релиз.")
+            ]
+        ])
+        let participantTerm = GlossaryTerm(
+            id: GlossaryTermID(rawValue: UUID()),
+            preferred: "Stas",
+            aliases: ["Стасик"]
+        )
+
+        _ = try await Transcriber(engine: reader).transcribe(
+            callID: CallID(rawValue: UUID()),
+            audio: directory.appending(path: "call.m4a"),
+            modelID: LocalSpeechEngine.readerName,
+            participants: [Participant(id: ParticipantID(rawValue: UUID()), name: "Stas")],
+            glossary: [participantTerm],
+            directory: directory
+        )
+
+        let markdown = try String(
+            contentsOf: directory.appending(path: "transcript.md"),
+            encoding: .utf8
+        )
+        #expect(markdown.contains("Stas"))
+        #expect(!markdown.contains("Стасик"))
     }
 }

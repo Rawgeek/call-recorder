@@ -15,8 +15,10 @@ struct SpeechRuntimeVersionTests {
         let expected = SpeechRuntimeRequirement.expectedVersions
 
         #expect(expected["mlx"] == "0.32.2")
-        #expect(expected["mlx-audio"] == "0.5.6")
-        #expect(expected.count == SpeechRuntimeRequirement.packages.count)
+        #expect(expected["sentencepiece"] == "0.2.3")
+        // NumPy uses a version range so shared Python 3.10-3.14 speaker environments are preserved.
+        #expect(expected["numpy"] == nil)
+        #expect(expected.count == 2)
     }
 
     @Test("the spellings of a distribution name are one name")
@@ -108,11 +110,14 @@ struct SpeechEnvironmentTests {
         )
     }
 
-    @Test("the oldest version the packages are published for is named")
+    @Test("the supported version bounds are named")
     func theFloorIsNamed() {
         #expect(SpeechEnvironmentInterpreter.minimumVersion == (3, 10))
+        #expect(SpeechEnvironmentInterpreter.exclusiveMaximumVersion == (3, 15))
+        #expect(SpeechEnvironmentInterpreter.candidates.contains("/opt/homebrew/bin/python3.14"))
         let message = SpeechRuntime.missingInterpreterMessage(canBuild: true)
         #expect(message.contains("3.10"))
+        #expect(message.contains("3.14"))
     }
 
     @Test("a missing interpreter that the app may not build is reported as gone")

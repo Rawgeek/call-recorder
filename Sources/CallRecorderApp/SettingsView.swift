@@ -763,13 +763,14 @@ struct ModelSettingsView: View {
     /// The list is the languages the people on these calls actually speak rather than every
     /// language the model knows: a menu of ninety-nine entries is a worse answer than one of
     /// twelve, and the one that matters most is first.
-    private struct SpokenLanguage: Identifiable {
+    struct SpokenLanguage: Identifiable, Equatable {
         let code: String
         let name: String
         var id: String { code }
     }
 
-    private static let spokenLanguages: [SpokenLanguage] = [
+    nonisolated static let spokenLanguages: [SpokenLanguage] = [
+        SpokenLanguage(code: "ru-en", name: "Russian + English"),
         SpokenLanguage(code: "en", name: "English"),
         SpokenLanguage(code: "ru", name: "Russian"),
         SpokenLanguage(code: "uk", name: "Ukrainian"),
@@ -782,7 +783,28 @@ struct ModelSettingsView: View {
         SpokenLanguage(code: "nl", name: "Dutch"),
         SpokenLanguage(code: "tr", name: "Turkish"),
         SpokenLanguage(code: "cs", name: "Czech"),
+        SpokenLanguage(code: "ro", name: "Romanian"),
+        SpokenLanguage(code: "kk", name: "Kazakh"),
+        SpokenLanguage(code: "be", name: "Belarusian"),
+        SpokenLanguage(code: "uz", name: "Uzbek"),
+        SpokenLanguage(code: "ky", name: "Kyrgyz"),
     ]
+
+    /// Explains when a saved remote-capable language falls back to automatic detection locally.
+    ///
+    /// Keeping the saved preference intact lets a user switch between a remote endpoint and local
+    /// GigaAM without losing a remote-only language such as Ukrainian, Turkish, or Czech.
+    nonisolated static func localLanguageFallbackNote(
+        for requested: String,
+        readerChoice: SpeechReaderChoice
+    ) -> String? {
+        guard readerChoice == .local else { return nil }
+        let trimmed = requested.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty, trimmed != "auto" else { return nil }
+        guard TranscriptLanguage.localLanguage(for: trimmed) == "auto" else { return nil }
+        return "Local GigaAM Multilingual v2 does not support this language and will detect "
+            + "automatically. Your selection is kept for remote endpoints."
+    }
 
     var body: some View {
         SettingsPane(
@@ -794,11 +816,11 @@ struct ModelSettingsView: View {
             // reader should see both halves of that answer together.
             CRSettingsCard(
                 title: "Speech",
-                info: "Qwen3-ASR reads a recording into words in Russian and English, including a "
-                    + "call that mixes them, and names the language it found. The weights are "
-                    + "published for MLX, a Python library, so the app keeps a Python environment "
-                    + "beside its models and runs the model in it. Both halves are checked against "
-                    + "the publisher's hashes before anything uses them."
+                info: "GigaAM Multilingual v2 reads a recording into words in Russian, English, "
+                    + "and 19 other languages, including mixed Russian-English calls. The weights "
+                    + "run locally on Apple MLX inside a Python environment kept beside the "
+                    + "models. Every file is checked against its published hash before anything "
+                    + "uses it."
             ) {
                 if let transcription = model.transcriptionModel {
                     componentRow(transcription)
@@ -831,10 +853,13 @@ struct ModelSettingsView: View {
             ) {
                 CRSettingsRow(
                     title: "Spoken language",
+                    detail: Self.localLanguageFallbackNote(
+                        for: model.settings.transcriptionLanguage,
+                        readerChoice: model.settings.speechReader
+                    ),
                     info: "The model decides the language of each recording unless it is told one. "
-                        + "Naming the language holds it to that language's script when two readings "
-                        + "are close, so a call that is in one language is read better when the "
-                        + "language is named here."
+                        + "Russian + English conditions the local GigaAM model for bilingual calls "
+                        + "and lets a remote endpoint detect automatically."
                 ) {
                     Picker("", selection: $model.settings.transcriptionLanguage) {
                         Text("Detect automatically").tag("auto")
@@ -897,7 +922,7 @@ struct ModelSettingsView: View {
     private var speechReaderCard: some View {
         CRSettingsCard(
             title: "Speech reader",
-            info: "Local runs Qwen3-ASR on this Mac. Remote posts each track to an "
+            info: "Local runs GigaAM Multilingual v2 on this Mac. Remote posts each track to an "
                 + "OpenAI-compatible /v1/audio/transcriptions endpoint and places its timed "
                 + "segments on the call. A remote failure falls back to the local model."
         ) {
@@ -1001,8 +1026,8 @@ struct ModelSettingsView: View {
                 CRSettingsDivider()
                 CRSettingsNote(
                     icon: "lock.shield",
-                    text: "Audio stays on this Mac. Qwen3-ASR reads every track locally; nothing "
-                        + "is uploaded.",
+                    text: "Audio stays on this Mac. GigaAM Multilingual v2 reads every track "
+                        + "locally; nothing is uploaded.",
                     tone: .ready
                 )
             }
@@ -1046,9 +1071,10 @@ struct ModelSettingsView: View {
         CRSettingsRow(
             title: "Speech runtime",
             detail: speechRuntimeDetail,
-            info: "The transcription model is published for MLX, which is a Python library. The app "
-                + "installs mlx and mlx-audio into a Python environment beside its models, and runs "
-                + "the model in it. Speaker analysis runs in the same environment.",
+            info: "The transcription model runs on Apple MLX inside Python. The app installs "
+                + "mlx, numpy, and sentencepiece into a Python 3.10–3.14 environment beside its "
+                + "models, and runs the bundled GigaAM inference code in it. Speaker analysis "
+                + "runs in the same environment.",
             warning: speechRuntimeNeedsAttention
         ) {
             switch runtime.state {
@@ -1090,18 +1116,18 @@ struct ModelSettingsView: View {
         case .noPython:
             return model.speechRuntime.canBuildEnvironment
                 ? "The app runs the reader in a Python environment of its own, beside its models, "
-                    + "and that environment is not here yet. Setting it up uses the Python on this "
-                    + "Mac and fetches the two packages the model runs on, about a gigabyte."
+                    + "and that environment is not here yet. Setting it up uses Python 3.10 to 3.14 "
+                    + "on this Mac and installs mlx, sentencepiece, and numpy."
                 : "The Python environment chosen in Speaker setup is not there. Choose another in "
                     + "Review Speakers, Speaker setup."
         case .missingModules:
-            return "Python is here; the two modules the model runs on are not."
+            return "Python is here; the required MLX speech modules are not all installed."
         case .otherVersions(let installed):
             let found = installed.sorted { $0.key < $1.key }
                 .map { "\($0.key) \($0.value)" }
                 .joined(separator: ", ")
             return "\(found) is installed, and this build reads calls with "
-                + SpeechRuntimeRequirement.packages.joined(separator: " and ")
+                + SpeechRuntimeRequirement.packages.joined(separator: ", ")
                 + ". Reinstall puts the tested versions back."
         case .installing:
             return runtime.status
@@ -1220,7 +1246,7 @@ struct ModelSettingsView: View {
         case .failed:
             return component.versionLabel + ". The download did not finish."
         case .notInstalled:
-            let waiting = component.id == SupportingModel.qwen3ASRID
+            let waiting = component.id == SupportingModel.speechModelID
                 ? "Calls wait for this."
                 : "Search finds passages by keyword until this is downloaded."
             return component.versionLabel + ". " + waiting
@@ -1445,7 +1471,7 @@ struct VocabularySettingsView: View {
 
     private var filteredTerms: [GlossaryTerm] {
         let ranked = GlossaryUsage.ranked(model.glossary, usageCounts: model.glossaryUsage)
-        let scoped = showingOnlyPromptTerms
+        let scoped = model.settings.speechReader == .remote && showingOnlyPromptTerms
             ? ranked.filter { promptTermIDs.contains($0.id) }
             : ranked
         guard !search.isEmpty else { return scoped }
@@ -1491,39 +1517,61 @@ struct VocabularySettingsView: View {
         ) {
             CRSettingsCard(title: "How this reaches the transcriber") {
                 VStack(alignment: .leading, spacing: CR.Space.inner) {
-                    Text(
-                        "Call Recorder sends your participants' names first, then the terms you use "
-                            + "most, up to 60 words for a recording. Terms past that stay saved and "
-                            + "are still matched when a transcript is corrected, but they are not "
-                            + "sent to the model."
-                    )
-                    .font(CR.Font.caption)
-                    .foregroundStyle(CR.Ink.readable)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: CR.Space.inner) {
-                        CRStatusChip(
-                            tone: promptTermIDs.isEmpty ? .muted : .ready,
-                            text: "\(promptTermIDs.count) of \(model.glossary.count) sent with the audio"
+                    if model.settings.speechReader == .remote {
+                        Text(
+                            "With a remote speech endpoint, Call Recorder sends your participants' "
+                                + "names first, then the terms you use most, up to 60 words with "
+                                + "the audio. All saved terms and aliases are also applied after "
+                                + "transcription."
                         )
-                        Toggle("Show only these terms", isOn: $showingOnlyPromptTerms)
-                            .toggleStyle(.checkbox)
-                            .font(CR.Font.caption)
-                            .disabled(promptTermIDs.isEmpty)
-                        Spacer(minLength: 0)
-                    }
+                        .font(CR.Font.caption)
+                        .foregroundStyle(CR.Ink.readable)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    // The count is a preview, and saying so is the difference between a useful
-                    // number and a wrong one: a busy call carries more names and therefore fewer
-                    // terms.
-                    Text(
-                        "Counted with your own name first. A call with more people carries more "
-                            + "names, so fewer terms fit. Ranked by how often each term already "
-                            + "appears in your transcripts."
-                    )
-                    .font(CR.Font.caption)
-                    .foregroundStyle(CR.Ink.readable)
-                    .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: CR.Space.inner) {
+                            CRStatusChip(
+                                tone: promptTermIDs.isEmpty ? .muted : .ready,
+                                text: "\(promptTermIDs.count) of \(model.glossary.count) sent with the audio"
+                            )
+                            Toggle("Show only these terms", isOn: $showingOnlyPromptTerms)
+                                .toggleStyle(.checkbox)
+                                .font(CR.Font.caption)
+                                .disabled(promptTermIDs.isEmpty)
+                            Spacer(minLength: 0)
+                        }
+
+                        // The count is a preview, and saying so is the difference between a useful
+                        // number and a wrong one: a busy call carries more names and therefore
+                        // fewer terms.
+                        Text(
+                            "Counted with your own name first. A call with more people carries "
+                                + "more names, so fewer terms fit. Ranked by how often each term "
+                                + "already appears in your transcripts."
+                        )
+                        .font(CR.Font.caption)
+                        .foregroundStyle(CR.Ink.readable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(
+                            "Local GigaAM Multilingual v2 does not take decoder prompt lists. All "
+                                + "saved terms and alternative spellings are applied automatically "
+                                + "after transcription, with no word limit. Add a person's name "
+                                + "here if you want mishearings of it rewritten automatically."
+                        )
+                        .font(CR.Font.caption)
+                        .foregroundStyle(CR.Ink.readable)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: CR.Space.inner) {
+                            CRStatusChip(
+                                tone: model.glossary.isEmpty ? .muted : .ready,
+                                text: "\(model.glossary.count) "
+                                    + "term\(model.glossary.count == 1 ? "" : "s") "
+                                    + "applied after transcription"
+                            )
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
                 .padding(.horizontal, CR.Space.section)
                 .padding(.vertical, CR.Space.item)
@@ -1531,7 +1579,9 @@ struct VocabularySettingsView: View {
 
             CRSettingsCard(
                 title: "Terms",
-                footnote: "Most used first. Terms without a checkmark are saved but not sent."
+                footnote: model.settings.speechReader == .remote
+                    ? "Most used first. Terms without a checkmark are saved and applied after transcription, not sent with the audio."
+                    : "Most used first. Every saved term is applied automatically after local transcription."
             ) {
                 HStack(spacing: CR.Space.inner) {
                     CRSearchField(placeholder: "Search terms or alternatives", text: $search)
@@ -1576,23 +1626,35 @@ struct VocabularySettingsView: View {
                                 }
                             }
                             Spacer(minLength: CR.Space.inner)
-                            if promptTermIDs.contains(term.id) {
+                            if model.settings.speechReader == .remote {
+                                if promptTermIDs.contains(term.id) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(CR.Tone.ready.ink)
+                                        .help("This term is sent to the remote transcriber.")
+                                        .accessibilityLabel(
+                                            "\(term.preferred) is sent to the remote transcriber"
+                                        )
+                                } else {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(CR.Ink.readable)
+                                        .help(
+                                            "Saved, but past the remote prompt word limit. It is "
+                                                + "still applied after transcription."
+                                        )
+                                        .accessibilityLabel(
+                                            "\(term.preferred) is applied after transcription"
+                                        )
+                                }
+                            } else {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 11))
                                     .foregroundStyle(CR.Tone.ready.ink)
-                                    .help("This term is sent to the transcriber.")
-                                    .accessibilityLabel("\(term.preferred) is sent to the transcriber")
-                            } else {
-                                Image(systemName: "clock")
-                                    .font(.system(size: 11))
-                                    // The difference between a term that reaches the model and one
-                                    // that does not is this glyph, and nothing else on the row.
-                                    .foregroundStyle(CR.Ink.readable)
-                                    .help(
-                                        "Saved, but past the word limit. It will be applied when a "
-                                            + "transcript is corrected, not sent to the model."
+                                    .help("Applied automatically after local transcription.")
+                                    .accessibilityLabel(
+                                        "\(term.preferred) is applied after transcription"
                                     )
-                                    .accessibilityLabel("\(term.preferred) is not sent to the transcriber")
                             }
                             Text(usageLabel(for: term))
                                 .font(CR.Font.caption)

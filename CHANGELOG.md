@@ -4,6 +4,24 @@ All notable changes to Call Recorder are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions use semantic
 versioning.
 
+## [Unreleased]
+
+### Changed
+
+- Replaced the local Qwen3-ASR 1.7B transcription model with GigaAM Multilingual v2 (771M, FP16,
+  MLX, 1.5 GiB) using vendored MIT-licensed inference code with pinned `mlx` and `sentencepiece`
+  plus compatible `numpy` (preserving existing compatible NumPy versions in shared speaker
+  environments).
+- Added `Russian + English` (`ru-en`) code-switching selection in Settings, Models, normalized
+  unsupported legacy local language codes to `auto` while preserving remote preferences, and
+  capped managed Python discovery to versions 3.10 through 3.14.
+- Clarified in Settings, Vocabulary that local transcription applies glossary replacements after
+  transcription, while remote endpoints also receive participant names and top terms as prompt
+  hints.
+- Upgrading from Qwen3-ASR downloads the new 1.5 GiB model, keeps historical transcript metadata
+  intact, and leaves previous weights in
+  `~/Library/Application Support/CallRecorder/models/mlx-community/Qwen3-ASR-1.7B-8bit` for manual cleanup.
+
 ## [0.1.45] - 2026-11-13
 
 ### Added

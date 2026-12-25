@@ -3,7 +3,7 @@ import Security
 
 /// Which reader turns a recording into words.
 public enum SpeechReaderChoice: String, CaseIterable, Codable, Identifiable, Sendable {
-    /// Qwen3-ASR, run by the Python environment beside the app's models.
+    /// GigaAM Multilingual v2, run by the Python environment beside the app's models.
     case local
     /// An OpenAI-compatible transcription endpoint. Audio leaves this Mac when it is chosen.
     case remote

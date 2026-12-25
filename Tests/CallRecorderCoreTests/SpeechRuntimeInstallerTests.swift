@@ -86,7 +86,8 @@ struct SpeechRuntimeInstallerTests {
         }
         let calls = try String(contentsOf: log, encoding: .utf8)
         #expect(!calls.contains("ensurepip"))
-        #expect(calls.contains("-m pip install --upgrade mlx==0.32.2 mlx-audio==0.5.6"))
+        #expect(calls.contains("-m pip install mlx==0.32.2 sentencepiece==0.2.3 numpy>=1.26,<3"))
+        #expect(!calls.contains("--upgrade mlx=="))
     }
 
     @Test("an environment made without pip is given one, then installed into")
@@ -107,7 +108,7 @@ struct SpeechRuntimeInstallerTests {
         // environment gets.
         let bootstrapIndex = try #require(lines.firstIndex(of: "-m ensurepip --upgrade"))
         let installIndex = try #require(
-            lines.firstIndex(of: "-m pip install --upgrade mlx==0.32.2 mlx-audio==0.5.6")
+            lines.firstIndex(of: "-m pip install mlx==0.32.2 sentencepiece==0.2.3 numpy>=1.26,<3")
         )
         #expect(bootstrapIndex < installIndex)
     }
