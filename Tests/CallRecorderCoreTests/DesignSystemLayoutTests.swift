@@ -1,5 +1,6 @@
 import AppKit
 import CallRecorderCore
+import Observation
 import SwiftUI
 import Testing
 @testable import CallRecorderApp
@@ -508,5 +509,320 @@ struct DesignSystemLayoutTests {
         // cannot show at once are still in it: the lanes are the call's voices, not a prefix of
         // them, which the twelve-row height above and the core's own row test both hold to.
         #expect(twenty == twelve)
+    }
+
+    @Test("the live dot does not leak a repeating animation into sibling views or idle layout")
+    func liveDotDoesNotLeakRepeatAnimationIntoSiblingLayout() {
+        // The bug behind the 1.4-second popover jump: CRLiveDot called global withAnimation with
+        // repeatForever inside onAppear. When the panel resized in the same turn, SwiftUI attached
+        // that repeating animation to sibling views' frames and kept re-laying out the popover
+        // indefinitely even after recording ended and CRLiveDot left the hierarchy.
+        let state = LiveDotLeakProbeState()
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 360, height: 300),
+            styleMask: [.titled, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = LayoutCountingHostingView(
+            rootView: LiveDotLeakProbeView(state: state, window: window)
+        )
+        hosting.sizingOptions = [.intrinsicContentSize]
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+
+        func pump(_ seconds: TimeInterval) {
+            RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+        }
+
+        func snapshot() -> Data? {
+            guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+                return nil
+            }
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            return rep.tiffRepresentation
+        }
+
+        pump(0.15)
+        state.isRecording = true
+        // Let the initial recording layout and window resize settle before measuring.
+        pump(0.15)
+        let layoutsBeforeRecordingWindow = hosting.layoutCount
+        pump(0.35)
+        let spontaneousRecordingLayouts = hosting.layoutCount - layoutsBeforeRecordingWindow
+
+        // Stop recording so CRLiveDot is removed from the same hosting view.
+        state.isRecording = false
+        pump(0.2)
+
+        // Measure spontaneous idle layouts separately from bitmap captures.
+        let layoutsBeforeIdleWindow = hosting.layoutCount
+        pump(0.5)
+        let spontaneousIdleLayouts = hosting.layoutCount - layoutsBeforeIdleWindow
+
+        // Sample across more than one 1.4-second cycle to catch any lingering frame animation.
+        let baseline = snapshot()
+        #expect(baseline != nil)
+        #expect((baseline?.isEmpty == false))
+        var changedFrames = 0
+        for _ in 0..<4 {
+            pump(0.4)
+            if let current = snapshot(), current != baseline {
+                changedFrames += 1
+            }
+        }
+
+        #expect(
+            spontaneousRecordingLayouts <= 4,
+            "live dot caused \(spontaneousRecordingLayouts) spontaneous hosting layouts while recording"
+        )
+        #expect(
+            spontaneousIdleLayouts == 0,
+            "idle hosting view still ran \(spontaneousIdleLayouts) spontaneous layouts after recording ended"
+        )
+        #expect(
+            changedFrames == 0,
+            "idle popover bitmap changed \(changedFrames) times across a 1.6s window after recording ended"
+        )
+    }
+
+    @Test("the live dot pulses when visible, stops when hidden or removed, and stays still under Reduce Motion")
+    func liveDotPulseFollowsVisibilityAndMotion() throws {
+        func findLiveDot(in view: NSView) -> LiveDotNSView? {
+            if let dot = view as? LiveDotNSView { return dot }
+            for subview in view.subviews {
+                if let found = findLiveDot(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func pump(_ seconds: TimeInterval) {
+            RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+        }
+
+        let state = LiveDotVisibilityProbeState()
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 80, height: 80),
+            styleMask: [.titled, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: LiveDotVisibilityProbeView(state: state))
+        window.contentView = hosting
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+
+        // Offscreen before ordering in: renders statically without starting the animation.
+        hosting.layoutSubtreeIfNeeded()
+        pump(0.1)
+        let dot = try #require(findLiveDot(in: hosting))
+        #expect(dot.isPulsing == false)
+
+        // Ordering onscreen starts the Core Animation pulse when Reduce Motion is off.
+        window.orderFront(nil)
+        pump(0.15)
+        if window.occlusionState.contains(.visible) {
+            #expect(dot.isPulsing == true)
+
+            // Hiding the window stops the pulse.
+            window.orderOut(nil)
+            pump(0.15)
+            #expect(dot.isPulsing == false)
+
+            // Reopening resumes it.
+            window.orderFront(nil)
+            pump(0.15)
+            if window.occlusionState.contains(.visible) {
+                #expect(dot.isPulsing == true)
+            }
+        }
+
+        // Removing CRLiveDot from the view hierarchy stops the pulse cleanly.
+        state.shown = false
+        pump(0.1)
+        #expect(dot.isPulsing == false)
+
+        // Mounting with Reduce Motion enabled keeps the dot static even when visible.
+        let reducedWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 80, height: 80),
+            styleMask: [.titled, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        reducedWindow.isReleasedWhenClosed = false
+        let reducedHosting = NSHostingView(
+            rootView: LiveDotNSViewWrapperForTest(reduceMotion: true)
+        )
+        reducedWindow.contentView = reducedHosting
+        reducedWindow.orderFront(nil)
+        defer {
+            reducedWindow.orderOut(nil)
+            reducedWindow.contentView = nil
+            reducedWindow.close()
+        }
+        pump(0.15)
+        let reducedDot = try #require(findLiveDot(in: reducedHosting))
+        #expect(reducedDot.isPulsing == false)
+    }
+
+    @Test("the live dot draws visible ink in offscreen light and dark snapshots")
+    func liveDotDrawsVisibleInkInOffscreenSnapshots() throws {
+        // SnapshotRunner renders offscreen windows without ordering them in, so the static model
+        // layer must paint the red core and soft halo in both appearances.
+        for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = try #require(NSAppearance(named: appearanceName))
+            let frame = NSRect(x: 0, y: 0, width: 40, height: 40)
+            let container = NSView(frame: frame)
+            container.wantsLayer = true
+            container.appearance = appearance
+            container.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+
+            let hosting = NSHostingView(
+                rootView: CRLiveDot()
+                    .frame(width: 40, height: 40)
+                    .environment(\.colorScheme, appearanceName == .darkAqua ? .dark : .light)
+            )
+            hosting.frame = frame
+            hosting.appearance = appearance
+            container.addSubview(hosting)
+
+            let window = NSWindow(
+                contentRect: frame,
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = appearance
+            window.contentView = container
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+
+            let rep = try #require(container.bitmapImageRepForCachingDisplay(in: container.bounds))
+            container.cacheDisplay(in: container.bounds, to: rep)
+            window.contentView = nil
+            window.close()
+
+            var redDominantPixels = 0
+            for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide {
+                    guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else {
+                        continue
+                    }
+                    if pixel.redComponent - max(pixel.greenComponent, pixel.blueComponent) > 0.25 {
+                        redDominantPixels += 1
+                    }
+                }
+            }
+            #expect(
+                redDominantPixels > 20,
+                "live dot drew only \(redDominantPixels) red pixels in \(appearanceName.rawValue)"
+            )
+        }
+    }
+}
+
+@MainActor
+@Observable
+private final class LiveDotVisibilityProbeState {
+    var shown = true
+    var reduceMotion = false
+}
+
+private struct LiveDotVisibilityProbeView: View {
+    let state: LiveDotVisibilityProbeState
+
+    var body: some View {
+        ZStack {
+            if state.shown {
+                // Pin Reduce Motion explicitly so the lifecycle check does not depend on the host
+                // Mac's accessibility setting.
+                LiveDotNSViewWrapperForTest(reduceMotion: state.reduceMotion)
+            }
+        }
+        .frame(width: 80, height: 80)
+    }
+}
+
+private struct LiveDotNSViewWrapperForTest: NSViewRepresentable {
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> LiveDotNSView {
+        LiveDotNSView(
+            color: Color.red.resolve(in: context.environment).cgColor,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    func updateNSView(_ view: LiveDotNSView, context: Context) {
+        view.update(
+            color: Color.red.resolve(in: context.environment).cgColor,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    static func dismantleNSView(_ view: LiveDotNSView, coordinator: ()) {
+        view.tearDown()
+    }
+}
+
+@MainActor
+@Observable
+private final class LiveDotLeakProbeState {
+    var isRecording = false
+}
+
+private struct LiveDotLeakProbeView: View {
+    let state: LiveDotLeakProbeState
+    weak var window: NSWindow?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CR.Space.item) {
+            HStack(spacing: CR.Space.inner) {
+                if state.isRecording {
+                    CRLiveDot()
+                } else {
+                    Image(systemName: "waveform")
+                        .frame(width: CR.Icon.statusSlot, alignment: .leading)
+                }
+                Text(state.isRecording ? "Recording" : "Ready")
+                Spacer()
+            }
+            if state.isRecording {
+                Text("0:05")
+                    .font(CR.Font.timer)
+                    .onAppear {
+                        guard let window else { return }
+                        var frame = window.frame
+                        frame.size.height += 80
+                        window.setFrame(frame, display: true)
+                    }
+            } else {
+                Text("Start Recording").frame(height: CR.Control.height)
+            }
+            Text("Review Speakers").frame(height: 44)
+            Text("Recent Call").frame(height: 36)
+        }
+        .padding(CR.Space.section)
+        .frame(width: 360)
+    }
+}
+
+private final class LayoutCountingHostingView<Content: View>: NSHostingView<Content> {
+    var layoutCount = 0
+
+    override func layout() {
+        layoutCount += 1
+        super.layout()
     }
 }

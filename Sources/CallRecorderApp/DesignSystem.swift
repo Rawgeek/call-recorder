@@ -1,3 +1,5 @@
+import AppKit
+import QuartzCore
 import SwiftUI
 
 /// The visual language for Call Recorder.
@@ -779,36 +781,197 @@ struct CRStatusChip: View {
 }
 
 /// A pulsing dot used while the microphone is live.
+///
+/// The pulse runs on Core Animation rather than through SwiftUI's `withAnimation(.repeatForever)`.
+/// A repeating SwiftUI transaction started from `onAppear` while the menu bar panel resizes
+/// attaches to sibling views' frames and keeps re-laying out the popover indefinitely, even after
+/// recording stops and the dot leaves the hierarchy.
 struct CRLiveDot: View {
     var color: Color = .red
-    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(color.opacity(0.28))
-                .frame(width: CR.Icon.statusSlot, height: CR.Icon.statusSlot)
-                .scaleEffect(expanded ? 1 : 0.55)
-                .opacity(expanded ? 0 : 0.9)
-            Circle()
-                .fill(color)
-                .frame(width: CR.Icon.statusDot, height: CR.Icon.statusDot)
+        LiveDotLayerView(color: color, reduceMotion: reduceMotion)
+            .frame(width: CR.Icon.statusSlot, height: CR.Icon.statusSlot)
+            // The header draws an SF Symbol in this slot in every state but this one. A symbol's
+            // ink starts about a point and a half inside the slot, and a dot centred in the same
+            // slot starts five, so the mark jumped nearly four points right the moment a recording
+            // began and jumped back when it stopped. The dot is pulled by that difference and the
+            // far side is given back, so the header's leading edge stays on one line and the pulse
+            // stays concentric with the core.
+            .padding(.leading, -(CR.Icon.statusSlot - CR.Icon.statusDot) / 2 + CR.Icon.symbolInkInset)
+            .padding(.trailing, (CR.Icon.statusSlot - CR.Icon.statusDot) / 2 - CR.Icon.symbolInkInset)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct LiveDotLayerView: NSViewRepresentable {
+    let color: Color
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> LiveDotNSView {
+        LiveDotNSView(
+            color: color.resolve(in: context.environment).cgColor,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    func updateNSView(_ view: LiveDotNSView, context: Context) {
+        view.update(
+            color: color.resolve(in: context.environment).cgColor,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    static func dismantleNSView(_ view: LiveDotNSView, coordinator: ()) {
+        view.tearDown()
+    }
+}
+
+/// Core Animation backing view for `CRLiveDot`.
+///
+/// Kept internal so tests can verify the pulse starts when visible, stops when hidden or removed,
+/// and stays still under Reduce Motion.
+final class LiveDotNSView: NSView {
+    static let pulseAnimationKey = "cr.liveDot.pulse"
+    static let pulseDuration: CFTimeInterval = 1.4
+
+    private let haloLayer = CAShapeLayer()
+    private let coreLayer = CAShapeLayer()
+    private var baseColor: CGColor
+    private var reduceMotion: Bool
+    private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
+
+    var isPulsing: Bool {
+        haloLayer.animation(forKey: Self.pulseAnimationKey) != nil
+    }
+
+    init(color: CGColor, reduceMotion: Bool) {
+        self.baseColor = color
+        self.reduceMotion = reduceMotion
+        super.init(
+            frame: NSRect(x: 0, y: 0, width: CR.Icon.statusSlot, height: CR.Icon.statusSlot)
+        )
+        wantsLayer = true
+        let rootLayer = makeBackingLayer()
+        layer = rootLayer
+        rootLayer.addSublayer(haloLayer)
+        rootLayer.addSublayer(coreLayer)
+        applyStaticState()
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = occlusionObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
-        .frame(width: CR.Icon.statusSlot, height: CR.Icon.statusSlot)
-        // The header draws an SF Symbol in this slot in every state but this one. A symbol's ink
-        // starts about a point and a half inside the slot, and a dot centred in the same slot
-        // starts five, so the mark jumped nearly four points right the moment a recording began
-        // and jumped back when it stopped. The dot is pulled by that difference and the far side
-        // is given back, so the header's leading edge stays on one line and the pulse stays
-        // concentric with the core.
-        .padding(.leading, -(CR.Icon.statusSlot - CR.Icon.statusDot) / 2 + CR.Icon.symbolInkInset)
-        .padding(.trailing, (CR.Icon.statusSlot - CR.Icon.statusDot) / 2 - CR.Icon.symbolInkInset)
-        .onAppear {
-            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
-                expanded = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: CR.Icon.statusSlot, height: CR.Icon.statusSlot)
+    }
+
+    func update(color: CGColor, reduceMotion: Bool) {
+        self.baseColor = color
+        self.reduceMotion = reduceMotion
+        applyColors()
+        syncAnimation()
+    }
+
+    func tearDown() {
+        clearOcclusionObserver()
+        haloLayer.removeAnimation(forKey: Self.pulseAnimationKey)
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let haloBounds = CGRect(x: 0, y: 0, width: CR.Icon.statusSlot, height: CR.Icon.statusSlot)
+        haloLayer.bounds = haloBounds
+        haloLayer.position = center
+        haloLayer.path = CGPath(ellipseIn: haloBounds, transform: nil)
+
+        let coreBounds = CGRect(x: 0, y: 0, width: CR.Icon.statusDot, height: CR.Icon.statusDot)
+        coreLayer.bounds = coreBounds
+        coreLayer.position = center
+        coreLayer.path = CGPath(ellipseIn: coreBounds, transform: nil)
+        CATransaction.commit()
+        syncAnimation()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        clearOcclusionObserver()
+        if let window {
+            occlusionObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.syncAnimation()
+                }
             }
         }
-        .accessibilityHidden(true)
+        syncAnimation()
+    }
+
+    private func clearOcclusionObserver() {
+        if let observer = occlusionObserver {
+            NotificationCenter.default.removeObserver(observer)
+            occlusionObserver = nil
+        }
+    }
+
+    private func applyColors() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        haloLayer.fillColor = baseColor.copy(alpha: baseColor.alpha * 0.28) ?? baseColor
+        coreLayer.fillColor = baseColor
+        CATransaction.commit()
+    }
+
+    private func applyStaticState() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        haloLayer.opacity = 0.55
+        haloLayer.transform = CATransform3DMakeScale(0.75, 0.75, 1)
+        CATransaction.commit()
+    }
+
+    private func syncAnimation() {
+        let canAnimate =
+            !reduceMotion
+                && (window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false)
+        guard canAnimate else {
+            haloLayer.removeAnimation(forKey: Self.pulseAnimationKey)
+            applyStaticState()
+            return
+        }
+        guard haloLayer.animation(forKey: Self.pulseAnimationKey) == nil else { return }
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.55
+        scale.toValue = 1.0
+        scale.duration = Self.pulseDuration
+
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = 0.9
+        opacity.toValue = 0.0
+        opacity.duration = Self.pulseDuration
+
+        let group = CAAnimationGroup()
+        group.animations = [scale, opacity]
+        group.duration = Self.pulseDuration
+        group.repeatCount = .infinity
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.isRemovedOnCompletion = false
+        haloLayer.add(group, forKey: Self.pulseAnimationKey)
     }
 }
 
